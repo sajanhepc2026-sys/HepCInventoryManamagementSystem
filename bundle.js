@@ -126,7 +126,20 @@ var DEFAULT_DATA = {
   transactions: [],
   tablets: [],
   barcodeRolls: [],
-  staff: []
+  staff: [],
+  warehouseTypes: [...WAREHOUSE_TYPES],
+  staffFields: [
+    { id: "sf-name", key: "name", label: "Full name", type: "text", required: true, showInTable: true, locked: true },
+    { id: "sf-phone", key: "phone", label: "Phone number", type: "phone", required: false, showInTable: true },
+    { id: "sf-designation", key: "designation", label: "Designation", type: "select", source: "designations", required: true, showInTable: true },
+    { id: "sf-department", key: "department", label: "Department", type: "select", source: "departments", required: false, showInTable: true },
+    { id: "sf-hospital", key: "hospitalId", label: "Hospital", type: "select", source: "hospitals", required: true, showInTable: true, locked: true }
+  ],
+  hospitalFields: [
+    { id: "hf-name", key: "name", label: "Name", type: "text", required: true, showInTable: true, locked: true },
+    { id: "hf-type", key: "type", label: "Type", type: "select", source: "warehouseTypes", required: true, showInTable: true, locked: true },
+    { id: "hf-location", key: "location", label: "Location / city", type: "text", required: false, showInTable: true }
+  ]
 };
 var uid = (p = "id") => `${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 var todayISO = () => (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
@@ -933,10 +946,139 @@ function TransactionsTab({ data }) {
     ] }) })
   ] });
 }
+var FIELD_TYPES = [
+  { id: "text", label: "Text" },
+  { id: "phone", label: "Phone number" },
+  { id: "number", label: "Number" },
+  { id: "date", label: "Date" },
+  { id: "textarea", label: "Long text" },
+  { id: "select", label: "Dropdown list" }
+];
+var OPTION_SOURCES = {
+  designations: "Designations list",
+  departments: "Departments list",
+  hospitals: "Hospitals & warehouses",
+  warehouseTypes: "Hospital / warehouse types",
+  custom: "Custom list (type your own options)"
+};
+function fieldOptions(field, data) {
+  if (field.source === "hospitals") return data.hospitals.map((h) => ({ value: h.id, label: h.name }));
+  if (field.source === "custom") return (field.options || []).map((o) => ({ value: o, label: o }));
+  return (data[field.source] || []).map((o) => ({ value: o, label: o }));
+}
+function fieldDisplay(field, record, data) {
+  const v = record[field.key];
+  if (v === void 0 || v === null || v === "") return "-";
+  if (field.type === "select" && field.source === "hospitals") return data.hospitals.find((h) => h.id === v)?.name || "-";
+  return String(v);
+}
+function initialRecord(fields, data, base) {
+  const rec = { ...base };
+  fields.forEach((f) => {
+    if (rec[f.key] === void 0) rec[f.key] = f.type === "select" && f.required ? fieldOptions(f, data)[0]?.value ?? "" : "";
+  });
+  return rec;
+}
+var missingRequired = (fields, form) => fields.some((f) => f.required && String(form[f.key] ?? "").trim() === "");
+function DynamicFields({ fields, form, setForm, data }) {
+  return /* @__PURE__ */ jsx("div", { className: "grid grid-cols-1 gap-3 sm:grid-cols-2", children: fields.map((f) => {
+    const val = form[f.key] ?? "";
+    const on = (e) => setForm((prev) => ({ ...prev, [f.key]: e.target.value }));
+    return /* @__PURE__ */ jsx(Field, { label: f.label, required: f.required, className: f.type === "textarea" ? "sm:col-span-2" : "", children: f.type === "select" ? /* @__PURE__ */ jsxs(Select, { value: val, onChange: on, children: [
+      /* @__PURE__ */ jsx("option", { value: "", children: "Select..." }),
+      fieldOptions(f, data).map((o) => /* @__PURE__ */ jsx("option", { value: o.value, children: o.label }, o.value))
+    ] }) : f.type === "textarea" ? /* @__PURE__ */ jsx(TextArea, { rows: 2, value: val, onChange: on }) : /* @__PURE__ */ jsx(
+      TextInput,
+      {
+        type: f.type === "phone" ? "tel" : f.type === "number" ? "number" : f.type === "date" ? "date" : "text",
+        inputMode: f.type === "phone" ? "tel" : void 0,
+        placeholder: f.type === "phone" ? "03XX-XXXXXXX" : "",
+        value: val,
+        onChange: on
+      }
+    ) }, f.id);
+  }) });
+}
+function FieldBuilder({ title, description, fields, onChange, sources }) {
+  const [confirmId, setConfirmId] = useState(null);
+  const set = (id, patch) => onChange(fields.map((f) => f.id === id ? { ...f, ...patch } : f));
+  const move = (i, d) => {
+    const j = i + d;
+    if (j < 0 || j >= fields.length) return;
+    const a = [...fields];
+    [a[i], a[j]] = [a[j], a[i]];
+    onChange(a);
+  };
+  const add = () => onChange([...fields, { id: uid("fld"), key: `cf_${Date.now().toString(36)}`, label: "New field", type: "text", required: false, showInTable: false }]);
+  return /* @__PURE__ */ jsxs("div", { className: "rounded-lg border border-slate-200 bg-white p-4", children: [
+    /* @__PURE__ */ jsxs("div", { className: "mb-3 flex flex-wrap items-start justify-between gap-2", children: [
+      /* @__PURE__ */ jsxs("div", { children: [
+        /* @__PURE__ */ jsxs("h4", { className: "text-sm font-semibold text-slate-800", children: [
+          title,
+          " ",
+          /* @__PURE__ */ jsxs("span", { className: "font-normal text-slate-400", children: [
+            "(",
+            fields.length,
+            ")"
+          ] })
+        ] }),
+        /* @__PURE__ */ jsx("p", { className: "text-xs text-slate-400", children: description })
+      ] }),
+      /* @__PURE__ */ jsxs(Btn, { type: "button", variant: "primary", onClick: add, children: [
+        /* @__PURE__ */ jsx(Plus, { size: 15 }),
+        " Add field"
+      ] })
+    ] }),
+    /* @__PURE__ */ jsx("div", { className: "flex flex-col gap-2", children: fields.map((f, i) => /* @__PURE__ */ jsxs("div", { className: "rounded-md border border-slate-200 bg-slate-50 p-3", children: [
+      /* @__PURE__ */ jsxs("div", { className: "grid grid-cols-1 gap-2 sm:grid-cols-[2fr_1fr]", children: [
+        /* @__PURE__ */ jsx(Field, { label: "Field label", children: /* @__PURE__ */ jsx(TextInput, { value: f.label, onChange: (e) => set(f.id, { label: e.target.value }) }) }),
+        /* @__PURE__ */ jsx(Field, { label: "Field type", children: /* @__PURE__ */ jsx(Select, { value: f.type, disabled: f.locked && f.type === "select", onChange: (e) => set(f.id, { type: e.target.value, source: e.target.value === "select" ? f.source || sources[0] : void 0 }), children: FIELD_TYPES.filter((ft) => !f.locked || ft.id === f.type).map((ft) => /* @__PURE__ */ jsx("option", { value: ft.id, children: ft.label }, ft.id)) }) })
+      ] }),
+      f.type === "select" && !f.locked && /* @__PURE__ */ jsxs("div", { className: "mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2", children: [
+        /* @__PURE__ */ jsx(Field, { label: "Dropdown options come from", children: /* @__PURE__ */ jsx(Select, { value: f.source || sources[0], onChange: (e) => set(f.id, { source: e.target.value }), children: sources.map((s) => /* @__PURE__ */ jsx("option", { value: s, children: OPTION_SOURCES[s] }, s)) }) }),
+        f.source === "custom" && /* @__PURE__ */ jsx(Field, { label: "Options (comma separated)", children: /* @__PURE__ */ jsx(TextInput, { value: (f.options || []).join(", "), onChange: (e) => set(f.id, { options: e.target.value.split(",").map((x) => x.trim()).filter(Boolean) }) }) })
+      ] }),
+      /* @__PURE__ */ jsxs("div", { className: "mt-2 flex flex-wrap items-center justify-between gap-2", children: [
+        /* @__PURE__ */ jsxs("div", { className: "flex flex-wrap items-center gap-4 text-sm text-slate-700", children: [
+          /* @__PURE__ */ jsxs("label", { className: "flex items-center gap-1.5", children: [
+            /* @__PURE__ */ jsx("input", { type: "checkbox", className: "h-4 w-4", checked: !!f.required, disabled: f.locked, onChange: (e) => set(f.id, { required: e.target.checked }) }),
+            " Required"
+          ] }),
+          /* @__PURE__ */ jsxs("label", { className: "flex items-center gap-1.5", children: [
+            /* @__PURE__ */ jsx("input", { type: "checkbox", className: "h-4 w-4", checked: !!f.showInTable, onChange: (e) => set(f.id, { showInTable: e.target.checked }) }),
+            " Show in list"
+          ] }),
+          f.locked && /* @__PURE__ */ jsx("span", { className: "text-[11px] text-slate-400", children: "Core field - can be renamed but not removed" })
+        ] }),
+        /* @__PURE__ */ jsxs("div", { className: "flex gap-1", children: [
+          /* @__PURE__ */ jsx("button", { type: "button", disabled: i === 0, onClick: () => move(i, -1), className: "rounded p-1.5 text-slate-500 hover:bg-slate-200 disabled:opacity-30", "aria-label": "Move up", children: /* @__PURE__ */ jsx(ChevronDown, { size: 15, className: "rotate-180" }) }),
+          /* @__PURE__ */ jsx("button", { type: "button", disabled: i === fields.length - 1, onClick: () => move(i, 1), className: "rounded p-1.5 text-slate-500 hover:bg-slate-200 disabled:opacity-30", "aria-label": "Move down", children: /* @__PURE__ */ jsx(ChevronDown, { size: 15 }) }),
+          /* @__PURE__ */ jsx("button", { type: "button", disabled: f.locked, onClick: () => setConfirmId(f.id), className: "rounded p-1.5 text-slate-400 hover:bg-red-100 hover:text-red-600 disabled:opacity-30", "aria-label": "Delete field", children: /* @__PURE__ */ jsx(Trash2, { size: 15 }) })
+        ] })
+      ] })
+    ] }, f.id)) }),
+    confirmId && /* @__PURE__ */ jsx(
+      ConfirmDialog,
+      {
+        message: "Remove this field from the form? Values already saved stay in the database but will no longer be shown.",
+        confirmLabel: "Remove field",
+        onCancel: () => setConfirmId(null),
+        onConfirm: () => {
+          onChange(fields.filter((f) => f.id !== confirmId));
+          setConfirmId(null);
+        }
+      }
+    )
+  ] });
+}
 function WarehousesTab({ data, update }) {
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const fields = data.hospitalFields || [];
+  const types = data.warehouseTypes || [];
+  const typeTones = ["blue", "amber", "green", "slate", "red"];
+  const extraFields = fields.filter((f) => f.key !== "name" && f.key !== "type");
   function save(w) {
     update((prev) => {
       const exists = prev.hospitals.some((h) => h.id === w.id);
@@ -949,28 +1091,34 @@ function WarehousesTab({ data, update }) {
     update((prev) => ({ ...prev, hospitals: prev.hospitals.filter((h) => h.id !== id) }));
   }
   return /* @__PURE__ */ jsxs("div", { children: [
-    /* @__PURE__ */ jsx(Toolbar, { title: "Hospitals & warehouses", subtitle: "Configure the warehouse hierarchy - Central, Regional, and Hospital level.", children: /* @__PURE__ */ jsxs(Btn, { variant: "primary", onClick: () => {
+    /* @__PURE__ */ jsx(Toolbar, { title: "Hospitals & warehouses", subtitle: "Configure locations. Form fields and location types can be changed from Admin Settings.", children: /* @__PURE__ */ jsxs(Btn, { variant: "primary", onClick: () => {
       setEditing(null);
       setShowForm(true);
     }, children: [
       /* @__PURE__ */ jsx(Plus, { size: 15 }),
       " Add location"
     ] }) }),
-    data.hospitals.length === 0 ? /* @__PURE__ */ jsx(EmptyState, { icon: Building2, title: "No warehouses or hospitals configured" }) : /* @__PURE__ */ jsx("div", { className: "grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3", children: data.hospitals.map((w) => /* @__PURE__ */ jsxs("div", { className: "rounded-lg border border-slate-200 bg-white p-4", children: [
-      /* @__PURE__ */ jsxs("div", { className: "mb-2 flex items-start justify-between", children: [
-        /* @__PURE__ */ jsx(Badge, { tone: w.type === "Central Warehouse" ? "blue" : w.type === "Regional Warehouse" ? "amber" : "green", children: w.type }),
-        /* @__PURE__ */ jsxs("div", { className: "flex gap-1", children: [
-          /* @__PURE__ */ jsx("button", { title: "Edit", className: "rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700", onClick: () => {
-            setEditing(w);
-            setShowForm(true);
-          }, children: /* @__PURE__ */ jsx(Pencil, { size: 13 }) }),
-          /* @__PURE__ */ jsx("button", { title: "Delete", className: "rounded p-1 text-slate-400 hover:bg-red-100 hover:text-red-600", onClick: () => setConfirmDeleteId(w.id), children: /* @__PURE__ */ jsx(Trash2, { size: 13 }) })
-        ] })
-      ] }),
-      /* @__PURE__ */ jsx("p", { className: "font-medium text-slate-800", children: w.name }),
-      /* @__PURE__ */ jsx("p", { className: "text-xs text-slate-400", children: w.location })
-    ] }, w.id)) }),
-    showForm && /* @__PURE__ */ jsx(WarehouseFormModal, { warehouse: editing, onSave: save, onClose: () => {
+    data.hospitals.length === 0 ? /* @__PURE__ */ jsx(EmptyState, { icon: Building2, title: "No warehouses or hospitals configured" }) : /* @__PURE__ */ jsx("div", { className: "grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3", children: data.hospitals.map((w) => {
+      const ti = types.indexOf(w.type);
+      return /* @__PURE__ */ jsxs("div", { className: "rounded-lg border border-slate-200 bg-white p-4", children: [
+        /* @__PURE__ */ jsxs("div", { className: "mb-2 flex items-start justify-between", children: [
+          /* @__PURE__ */ jsx(Badge, { tone: typeTones[(ti < 0 ? 3 : ti) % typeTones.length], children: w.type || "-" }),
+          /* @__PURE__ */ jsxs("div", { className: "flex gap-1", children: [
+            /* @__PURE__ */ jsx("button", { title: "Edit", className: "rounded p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700", onClick: () => {
+              setEditing(w);
+              setShowForm(true);
+            }, children: /* @__PURE__ */ jsx(Pencil, { size: 14 }) }),
+            /* @__PURE__ */ jsx("button", { title: "Delete", className: "rounded p-1.5 text-slate-400 hover:bg-red-100 hover:text-red-600", onClick: () => setConfirmDeleteId(w.id), children: /* @__PURE__ */ jsx(Trash2, { size: 14 }) })
+          ] })
+        ] }),
+        /* @__PURE__ */ jsx("p", { className: "font-medium text-slate-800", children: w.name }),
+        /* @__PURE__ */ jsx("dl", { className: "mt-1 grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-xs", children: extraFields.filter((f) => w[f.key]).map((f) => /* @__PURE__ */ jsxs(Fragment, { children: [
+          /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: f.label }),
+          /* @__PURE__ */ jsx("dd", { className: "text-slate-600", children: fieldDisplay(f, w, data) })
+        ] }, f.id)) })
+      ] }, w.id);
+    }) }),
+    showForm && /* @__PURE__ */ jsx(WarehouseFormModal, { warehouse: editing, data, onSave: save, onClose: () => {
       setShowForm(false);
       setEditing(null);
     } }),
@@ -987,17 +1135,14 @@ function WarehousesTab({ data, update }) {
     )
   ] });
 }
-function WarehouseFormModal({ warehouse, onSave, onClose }) {
-  const [form, setForm] = useState(warehouse || { id: uid("wh"), name: "", type: WAREHOUSE_TYPES[0], location: "" });
+function WarehouseFormModal({ warehouse, data, onSave, onClose }) {
+  const fields = data.hospitalFields || [];
+  const [form, setForm] = useState(() => initialRecord(fields, data, warehouse || { id: uid("wh") }));
   return /* @__PURE__ */ jsxs(Modal, { title: warehouse ? "Edit location" : "Add warehouse / hospital", onClose, children: [
-    /* @__PURE__ */ jsxs("div", { className: "flex flex-col gap-3", children: [
-      /* @__PURE__ */ jsx(Field, { label: "Name", required: true, children: /* @__PURE__ */ jsx(TextInput, { value: form.name, onChange: (e) => setForm((f) => ({ ...f, name: e.target.value })), placeholder: "e.g. DHQ Hospital Multan" }) }),
-      /* @__PURE__ */ jsx(Field, { label: "Type", required: true, children: /* @__PURE__ */ jsx(Select, { value: form.type, onChange: (e) => setForm((f) => ({ ...f, type: e.target.value })), children: WAREHOUSE_TYPES.map((t) => /* @__PURE__ */ jsx("option", { value: t, children: t }, t)) }) }),
-      /* @__PURE__ */ jsx(Field, { label: "Location / city", children: /* @__PURE__ */ jsx(TextInput, { value: form.location, onChange: (e) => setForm((f) => ({ ...f, location: e.target.value })) }) })
-    ] }),
+    /* @__PURE__ */ jsx(DynamicFields, { fields, form, setForm, data }),
     /* @__PURE__ */ jsxs("div", { className: "mt-5 flex justify-end gap-2", children: [
       /* @__PURE__ */ jsx(Btn, { onClick: onClose, children: "Cancel" }),
-      /* @__PURE__ */ jsx(Btn, { variant: "primary", disabled: !form.name, onClick: () => onSave(form), children: "Save" })
+      /* @__PURE__ */ jsx(Btn, { variant: "primary", disabled: missingRequired(fields, form), onClick: () => onSave(form), children: "Save" })
     ] })
   ] });
 }
@@ -2060,8 +2205,7 @@ function TabletFormModal({ tablet, hospitals, staff, onSave, onClose }) {
         /* @__PURE__ */ jsx("option", { value: "", disabled: true, children: "Select staff member" }),
         eligibleStaff.map((s) => /* @__PURE__ */ jsxs("option", { value: s.id, children: [
           s.name,
-          " - ",
-          s.designation
+          s.designation ? ` - ${s.designation}` : ""
         ] }, s.id))
       ] }) }),
       /* @__PURE__ */ jsx(Field, { label: "Battery health (%)", children: /* @__PURE__ */ jsx(TextInput, { type: "number", min: 0, max: 100, value: form.batteryHealth, onChange: (e) => setForm((f) => ({ ...f, batteryHealth: Number(e.target.value) })) }) }),
@@ -2176,8 +2320,7 @@ function HandoverModal({ tablet, hospitals, staff, onSave, onClose }) {
       /* @__PURE__ */ jsx(Field, { label: "Hospital", required: true, children: /* @__PURE__ */ jsx(Select, { value: hospitalId, onChange: (e) => setHospitalId(e.target.value), children: hospitals.map((h) => /* @__PURE__ */ jsx("option", { value: h.id, children: h.name }, h.id)) }) }),
       /* @__PURE__ */ jsx(Field, { label: "Staff member", required: true, children: eligibleStaff.length === 0 ? /* @__PURE__ */ jsx("p", { className: "text-xs text-amber-600", children: "No staff registered at this hospital yet. Add staff first." }) : /* @__PURE__ */ jsx(Select, { value: staffId, onChange: (e) => setStaffId(e.target.value), children: eligibleStaff.map((s) => /* @__PURE__ */ jsxs("option", { value: s.id, children: [
         s.name,
-        " - ",
-        s.designation
+        s.designation ? ` - ${s.designation}` : ""
       ] }, s.id)) }) }),
       /* @__PURE__ */ jsxs("div", { className: "grid grid-cols-1 sm:grid-cols-2 gap-3", children: [
         /* @__PURE__ */ jsx(Field, { label: "Handed over by", children: /* @__PURE__ */ jsx(TextInput, { value: handedOverBy, onChange: (e) => setHandedOverBy(e.target.value), placeholder: "Warehouse keeper name" }) }),
@@ -2494,8 +2637,7 @@ function HandoverLetterModal({ tablets, hospitals, staff, handoverOfficers = [],
           /* @__PURE__ */ jsx("option", { value: "", children: "Select hospital staff..." }),
           eligibleStaff.map((s) => /* @__PURE__ */ jsxs("option", { value: s.id, children: [
             s.name,
-            " - ",
-            s.designation
+            s.designation ? ` - ${s.designation}` : ""
           ] }, s.id)),
           /* @__PURE__ */ jsx("option", { value: "__manual__", children: "Enter manually..." })
         ] }) }),
@@ -2946,8 +3088,7 @@ function ReplacementLetterModal({ tablets, hospitals, staff, handoverOfficers = 
           /* @__PURE__ */ jsx("option", { value: "", children: "Select hospital staff..." }),
           eligibleStaff.map((s) => /* @__PURE__ */ jsxs("option", { value: s.id, children: [
             s.name,
-            " - ",
-            s.designation
+            s.designation ? ` - ${s.designation}` : ""
           ] }, s.id)),
           /* @__PURE__ */ jsx("option", { value: "__manual__", children: "Enter manually..." })
         ] }) }),
@@ -3165,8 +3306,9 @@ function StaffTab({ data, update }) {
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
-  const hospitalName = (id) => data.hospitals.find((h) => h.id === id)?.name || "-";
-  const filtered = data.staff.filter((s) => !search || [s.name, s.employeeId, s.designation].join(" ").toLowerCase().includes(search.toLowerCase()));
+  const fields = data.staffFields || [];
+  const cols = fields.filter((f) => f.showInTable);
+  const filtered = data.staff.filter((s) => !search.trim() || matchesQuery(fields.map((f) => fieldDisplay(f, s, data)).join(" ").toLowerCase(), search));
   function save(s) {
     update((prev) => {
       const exists = prev.staff.some((x) => x.id === s.id);
@@ -3178,42 +3320,44 @@ function StaffTab({ data, update }) {
   function remove(id) {
     update((prev) => ({ ...prev, staff: prev.staff.filter((x) => x.id !== id) }));
   }
+  const actions = (s) => /* @__PURE__ */ jsxs("div", { className: "flex justify-end gap-1", children: [
+    /* @__PURE__ */ jsx("button", { title: "Edit", className: "rounded p-2 text-slate-400 hover:bg-slate-200 hover:text-slate-700", onClick: () => {
+      setEditing(s);
+      setShowForm(true);
+    }, children: /* @__PURE__ */ jsx(Pencil, { size: 15 }) }),
+    /* @__PURE__ */ jsx("button", { title: "Delete", className: "rounded p-2 text-slate-400 hover:bg-red-100 hover:text-red-600", onClick: () => setConfirmDeleteId(s.id), children: /* @__PURE__ */ jsx(Trash2, { size: 15 }) })
+  ] });
   return /* @__PURE__ */ jsxs("div", { children: [
-    /* @__PURE__ */ jsx(Toolbar, { title: "Hospital staff", subtitle: "Directory of staff eligible for tablet and asset assignment.", search, setSearch, children: /* @__PURE__ */ jsxs(Btn, { variant: "primary", onClick: () => {
+    /* @__PURE__ */ jsx(Toolbar, { title: "Hospital staff", subtitle: "Directory of staff eligible for tablet and asset assignment. Form fields are configurable in Admin Settings.", search, setSearch, children: /* @__PURE__ */ jsxs(Btn, { variant: "primary", onClick: () => {
       setEditing(null);
       setShowForm(true);
     }, children: [
       /* @__PURE__ */ jsx(Plus, { size: 15 }),
       " Add staff"
     ] }) }),
-    data.staff.length === 0 ? /* @__PURE__ */ jsx(EmptyState, { icon: Users, title: "No staff registered yet" }) : /* @__PURE__ */ jsx("div", { className: "overflow-x-auto rounded-lg border border-slate-200 bg-white", children: /* @__PURE__ */ jsxs("table", { className: "w-full min-w-[720px] text-sm", children: [
-      /* @__PURE__ */ jsx("thead", { className: "bg-slate-50 text-left text-xs uppercase text-slate-400", children: /* @__PURE__ */ jsxs("tr", { children: [
-        /* @__PURE__ */ jsx("th", { className: "py-2.5 pl-4", children: "Employee ID" }),
-        /* @__PURE__ */ jsx("th", { children: "Name" }),
-        /* @__PURE__ */ jsx("th", { children: "Designation" }),
-        /* @__PURE__ */ jsx("th", { children: "Department" }),
-        /* @__PURE__ */ jsx("th", { children: "Hospital" }),
-        /* @__PURE__ */ jsx("th", { className: "text-right pr-4", children: "Actions" })
+    data.staff.length === 0 ? /* @__PURE__ */ jsx(EmptyState, { icon: Users, title: "No staff registered yet" }) : filtered.length === 0 ? /* @__PURE__ */ jsx(EmptyState, { icon: Search, title: "No staff match your search" }) : /* @__PURE__ */ jsxs(Fragment2, { children: [
+      /* @__PURE__ */ jsx("div", { className: "hidden md:block overflow-x-auto rounded-lg border border-slate-200 bg-white", children: /* @__PURE__ */ jsxs("table", { className: "w-full text-sm", children: [
+        /* @__PURE__ */ jsx("thead", { className: "bg-slate-50 text-left text-xs uppercase text-slate-400", children: /* @__PURE__ */ jsxs("tr", { children: [
+          cols.map((f, i) => /* @__PURE__ */ jsx("th", { className: cx("py-2.5", i === 0 && "pl-4"), children: f.label }, f.id)),
+          /* @__PURE__ */ jsx("th", { className: "text-right pr-4", children: "Actions" })
+        ] }) }),
+        /* @__PURE__ */ jsx("tbody", { children: filtered.map((s) => /* @__PURE__ */ jsxs("tr", { className: "border-t border-slate-100 hover:bg-slate-50", children: [
+          cols.map((f, i) => /* @__PURE__ */ jsx("td", { className: cx("py-2.5", i === 0 ? "pl-4 font-medium text-slate-700" : "text-slate-600"), children: fieldDisplay(f, s, data) }, f.id)),
+          /* @__PURE__ */ jsx("td", { className: "pr-4", children: actions(s) })
+        ] }, s.id)) })
       ] }) }),
-      /* @__PURE__ */ jsx("tbody", { children: filtered.map((s) => /* @__PURE__ */ jsxs("tr", { className: "border-t border-slate-100 hover:bg-slate-50", children: [
-        /* @__PURE__ */ jsx("td", { className: "py-2.5 pl-4 text-slate-500", children: s.employeeId }),
-        /* @__PURE__ */ jsxs("td", { className: "font-medium text-slate-700", children: [
-          s.name,
-          /* @__PURE__ */ jsx("p", { className: "text-xs font-normal text-slate-400", children: s.cnic })
+      /* @__PURE__ */ jsx("div", { className: "flex flex-col gap-3 md:hidden", children: filtered.map((s) => /* @__PURE__ */ jsxs("div", { className: "rounded-lg border border-slate-200 bg-white p-3", children: [
+        /* @__PURE__ */ jsxs("div", { className: "flex items-start justify-between gap-2", children: [
+          /* @__PURE__ */ jsx("p", { className: "font-medium text-slate-800", children: cols[0] ? fieldDisplay(cols[0], s, data) : s.name }),
+          actions(s)
         ] }),
-        /* @__PURE__ */ jsx("td", { className: "text-slate-600", children: s.designation }),
-        /* @__PURE__ */ jsx("td", { className: "text-slate-600", children: s.department }),
-        /* @__PURE__ */ jsx("td", { className: "text-slate-600", children: hospitalName(s.hospitalId) }),
-        /* @__PURE__ */ jsx("td", { className: "pr-4", children: /* @__PURE__ */ jsxs("div", { className: "flex justify-end gap-1", children: [
-          /* @__PURE__ */ jsx("button", { title: "Edit", className: "rounded p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700", onClick: () => {
-            setEditing(s);
-            setShowForm(true);
-          }, children: /* @__PURE__ */ jsx(Pencil, { size: 14 }) }),
-          /* @__PURE__ */ jsx("button", { title: "Delete", className: "rounded p-1.5 text-slate-400 hover:bg-red-100 hover:text-red-600", onClick: () => setConfirmDeleteId(s.id), children: /* @__PURE__ */ jsx(Trash2, { size: 14 }) })
-        ] }) })
+        /* @__PURE__ */ jsx("dl", { className: "mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs", children: cols.slice(1).map((f) => /* @__PURE__ */ jsxs(Fragment, { children: [
+          /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: f.label }),
+          /* @__PURE__ */ jsx("dd", { className: "break-words text-slate-700", children: fieldDisplay(f, s, data) })
+        ] }, f.id)) })
       ] }, s.id)) })
-    ] }) }),
-    showForm && /* @__PURE__ */ jsx(StaffFormModal, { staff: editing, hospitals: data.hospitals, designations: data.designations, departments: data.departments, onSave: save, onClose: () => {
+    ] }),
+    showForm && /* @__PURE__ */ jsx(StaffFormModal, { staff: editing, data, onSave: save, onClose: () => {
       setShowForm(false);
       setEditing(null);
     } }),
@@ -3230,29 +3374,14 @@ function StaffTab({ data, update }) {
     )
   ] });
 }
-function StaffFormModal({ staff, hospitals, designations, departments, onSave, onClose }) {
-  const [form, setForm] = useState(staff || {
-    id: uid("staff"),
-    employeeId: "",
-    name: "",
-    cnic: "",
-    designation: designations[0] || "",
-    department: departments[0] || "",
-    hospitalId: hospitals[0]?.id || ""
-  });
-  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+function StaffFormModal({ staff, data, onSave, onClose }) {
+  const fields = data.staffFields || [];
+  const [form, setForm] = useState(() => initialRecord(fields, data, staff || { id: uid("staff") }));
   return /* @__PURE__ */ jsxs(Modal, { title: staff ? "Edit staff member" : "Add staff member", onClose, children: [
-    /* @__PURE__ */ jsxs("div", { className: "grid grid-cols-1 sm:grid-cols-2 gap-3", children: [
-      /* @__PURE__ */ jsx(Field, { label: "Employee ID", required: true, children: /* @__PURE__ */ jsx(TextInput, { value: form.employeeId, onChange: set("employeeId") }) }),
-      /* @__PURE__ */ jsx(Field, { label: "Full name", required: true, children: /* @__PURE__ */ jsx(TextInput, { value: form.name, onChange: set("name") }) }),
-      /* @__PURE__ */ jsx(Field, { label: "CNIC", children: /* @__PURE__ */ jsx(TextInput, { value: form.cnic, onChange: set("cnic"), placeholder: "XXXXX-XXXXXXX-X" }) }),
-      /* @__PURE__ */ jsx(Field, { label: "Hospital", required: true, children: /* @__PURE__ */ jsx(Select, { value: form.hospitalId, onChange: set("hospitalId"), children: hospitals.map((h) => /* @__PURE__ */ jsx("option", { value: h.id, children: h.name }, h.id)) }) }),
-      /* @__PURE__ */ jsx(Field, { label: "Designation", required: true, children: /* @__PURE__ */ jsx(Select, { value: form.designation, onChange: set("designation"), children: designations.map((d) => /* @__PURE__ */ jsx("option", { value: d, children: d }, d)) }) }),
-      /* @__PURE__ */ jsx(Field, { label: "Department", required: true, children: /* @__PURE__ */ jsx(Select, { value: form.department, onChange: set("department"), children: departments.map((d) => /* @__PURE__ */ jsx("option", { value: d, children: d }, d)) }) })
-    ] }),
+    /* @__PURE__ */ jsx(DynamicFields, { fields, form, setForm, data }),
     /* @__PURE__ */ jsxs("div", { className: "mt-5 flex justify-end gap-2", children: [
       /* @__PURE__ */ jsx(Btn, { onClick: onClose, children: "Cancel" }),
-      /* @__PURE__ */ jsx(Btn, { variant: "primary", disabled: !form.name || !form.employeeId, onClick: () => onSave(form), children: "Save staff member" })
+      /* @__PURE__ */ jsx(Btn, { variant: "primary", disabled: missingRequired(fields, form), onClick: () => onSave(form), children: "Save staff member" })
     ] })
   ] });
 }
@@ -3263,6 +3392,9 @@ function SettingsTab({ data, update }) {
   const setDepartments = (departments) => update((prev) => ({ ...prev, departments }));
   const setSources = (sources) => update((prev) => ({ ...prev, sources }));
   const setHandoverOfficers = (handoverOfficers) => update((prev) => ({ ...prev, handoverOfficers }));
+  const setWarehouseTypes = (warehouseTypes) => update((prev) => ({ ...prev, warehouseTypes }));
+  const setStaffFields = (staffFields) => update((prev) => ({ ...prev, staffFields }));
+  const setHospitalFields = (hospitalFields) => update((prev) => ({ ...prev, hospitalFields }));
   return /* @__PURE__ */ jsxs("div", { children: [
     /* @__PURE__ */ jsx(Toolbar, { title: "Admin settings", subtitle: "Configure master data used across the system - no code changes required." }),
     /* @__PURE__ */ jsxs("div", { className: "grid grid-cols-1 gap-4 md:grid-cols-2", children: [
@@ -3351,9 +3483,41 @@ function SettingsTab({ data, update }) {
           onEdit: (id, d) => setHandoverOfficers(data.handoverOfficers.map((o) => o.id === id ? { ...o, ...d } : o)),
           onDelete: (id) => setHandoverOfficers(data.handoverOfficers.filter((o) => o.id !== id))
         }
+      ),
+      /* @__PURE__ */ jsx(
+        ConfigList,
+        {
+          label: "Hospital / warehouse types",
+          items: data.warehouseTypes || [],
+          onAdd: (v) => setWarehouseTypes([...data.warehouseTypes || [], v]),
+          onEdit: (id, v) => update((prev) => ({ ...prev, warehouseTypes: prev.warehouseTypes.map((x) => x === id ? v : x), hospitals: prev.hospitals.map((h) => h.type === id ? { ...h, type: v } : h) })),
+          onDelete: (id) => setWarehouseTypes((data.warehouseTypes || []).filter((x) => x !== id))
+        }
       )
     ] }),
-    /* @__PURE__ */ jsx("p", { className: "mt-4 text-xs text-slate-400", children: 'Warehouses and hospitals are configured from the "Hospitals & Warehouses" tab since they carry extra fields (type, location).' })
+    /* @__PURE__ */ jsxs("div", { className: "mt-4 flex flex-col gap-4", children: [
+      /* @__PURE__ */ jsx(
+        FieldBuilder,
+        {
+          title: "Staff form fields",
+          description: "Add, rename, reorder or remove the fields shown when adding staff (e.g. phone number). Name and Hospital are core fields.",
+          fields: data.staffFields || [],
+          onChange: setStaffFields,
+          sources: ["designations", "departments", "hospitals", "warehouseTypes", "custom"]
+        }
+      ),
+      /* @__PURE__ */ jsx(
+        FieldBuilder,
+        {
+          title: "Hospital / warehouse form fields",
+          description: "Choose which details are collected for each hospital or warehouse.",
+          fields: data.hospitalFields || [],
+          onChange: setHospitalFields,
+          sources: ["warehouseTypes", "designations", "departments", "custom"]
+        }
+      )
+    ] }),
+    /* @__PURE__ */ jsx("p", { className: "mt-4 text-xs text-slate-400", children: "Staff designations, departments and hospital types are lists above; the form field builders decide where they appear." })
   ] });
 }
 
