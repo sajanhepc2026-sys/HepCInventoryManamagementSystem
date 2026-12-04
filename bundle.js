@@ -37,7 +37,9 @@ import {
   ArrowLeft,
   Download,
   Upload,
-  Menu
+  Menu,
+  MessageSquare,
+  Tag
 } from "lucide-react";
 import {
   BarChart,
@@ -136,7 +138,76 @@ var fmtDate = (d) => {
     return d;
   }
 };
+var nowISO = () => (/* @__PURE__ */ new Date()).toISOString();
+var fmtTime = (d) => {
+  if (!d) return "";
+  try {
+    return new Date(d).toLocaleTimeString(void 0, { hour: "numeric", minute: "2-digit" });
+  } catch {
+    return "";
+  }
+};
+var fmtDateTime = (d) => d ? `${fmtDate(d)}, ${fmtTime(d)}` : "-";
+var isRecent = (ts, hours = 24) => !!ts && Date.now() - new Date(ts).getTime() < hours * 3600 * 1e3;
 var cx = (...a) => a.filter(Boolean).join(" ");
+var queryTerms = (q) => (q || "").toLowerCase().split(/\s+/).filter(Boolean);
+var escapeRegExp = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function deviceHaystack(t, hospitals = [], staff = []) {
+  const hospitalName = hospitals.find((h) => h.id === t.currentHospitalId)?.name || "";
+  const staffName = staff.find((s) => s.id === t.assignedStaffId)?.name || t.assignedStaffName || "";
+  return [
+    t.serialNumber,
+    t.model,
+    t.status,
+    hospitalName,
+    staffName,
+    t.remarks,
+    (t.tags || []).join(" "),
+    (t.comments || []).map((c) => `${c.text} ${c.author || ""} ${(c.tags || []).join(" ")}`).join(" "),
+    Object.values(t.customFields || {}).join(" ")
+  ].join(" ").toLowerCase();
+}
+function matchesQuery(haystack, query) {
+  const terms = queryTerms(query);
+  return terms.every((term) => haystack.includes(term));
+}
+function Highlight({ text, query }) {
+  const terms = queryTerms(query);
+  if (!terms.length || !text) return /* @__PURE__ */ jsx(Fragment2, { children: text });
+  const re = new RegExp(`(${terms.map(escapeRegExp).join("|")})`, "ig");
+  return /* @__PURE__ */ jsx(Fragment2, { children: String(text).split(re).map(
+    (part, i) => i % 2 === 1 ? /* @__PURE__ */ jsx("mark", { className: "rounded bg-amber-200 px-0.5 text-slate-900", children: part }, i) : /* @__PURE__ */ jsx(Fragment, { children: part }, i)
+  ) });
+}
+var isDigitQuery = (q) => /^\d{1,6}$/.test((q || "").trim());
+var endsWithDigits = (t, q) => String(t.serialNumber || "").trim().endsWith(q.trim());
+var statusTone = (s) => s === "Assigned" ? "blue" : s === "In Stock" ? "green" : s === "Damaged" || s === "Lost" ? "red" : "amber";
+function SerialText({ value, query }) {
+  const s = String(value || "");
+  const q = (query || "").trim();
+  if (isDigitQuery(q) && s.endsWith(q)) {
+    return /* @__PURE__ */ jsxs(Fragment2, { children: [
+      /* @__PURE__ */ jsx("span", { className: "text-slate-400", children: s.slice(0, -q.length) }),
+      /* @__PURE__ */ jsx("mark", { className: "rounded bg-amber-200 px-0.5 font-bold text-slate-900", children: q })
+    ] });
+  }
+  if (q) return /* @__PURE__ */ jsx(Highlight, { text: s, query: q });
+  if (s.length > 4) return /* @__PURE__ */ jsxs(Fragment2, { children: [
+    /* @__PURE__ */ jsx("span", { className: "text-slate-400", children: s.slice(0, -4) }),
+    /* @__PURE__ */ jsx("span", { className: "font-bold", children: s.slice(-4) })
+  ] });
+  return /* @__PURE__ */ jsx(Fragment2, { children: s });
+}
+var TAG_PRESETS = ["Faulty", "Needs repair", "Screen damage", "Battery issue", "Missing charger", "Verified", "Follow up"];
+var sameTag = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+var mergeTags = (existing = [], incoming = []) => {
+  const out = [...existing];
+  incoming.forEach((tg) => {
+    if (tg && !out.some((x) => sameTag(x, tg))) out.push(tg);
+  });
+  return out;
+};
+var parseTagsText = (str) => mergeTags([], (str || "").split(",").map((x) => x.trim().replace(/^#/, "")).filter(Boolean));
 function Btn({ children, variant = "secondary", className = "", ...props }) {
   const base = "inline-flex items-center gap-1.5 rounded-md px-3 py-2 text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed";
   const styles = {
@@ -157,7 +228,7 @@ function Field({ label, children, required, className = "" }) {
     children
   ] });
 }
-var inputCls = "w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20 focus:border-slate-400 bg-white";
+var inputCls = "w-full rounded-md border border-slate-300 px-3 py-2 text-base sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20 focus:border-slate-400 bg-white";
 function TextInput(props) {
   return /* @__PURE__ */ jsx("input", { ...props, className: cx(inputCls, props.className) });
 }
@@ -336,7 +407,7 @@ function App() {
       " Loading inventory system..."
     ] });
   }
-  return /* @__PURE__ */ jsxs("div", { className: "app-shell relative flex w-full min-w-0 flex-col overflow-hidden bg-slate-50 text-slate-900 md:flex-row", children: [
+  return /* @__PURE__ */ jsxs("div", { className: "app-shell relative flex w-full min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-50 text-slate-900 md:flex-row", children: [
     /* @__PURE__ */ jsxs("div", { className: "flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3 md:hidden", children: [
       /* @__PURE__ */ jsxs("div", { className: "flex items-center gap-2", children: [
         /* @__PURE__ */ jsx("div", { className: "flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-white", children: /* @__PURE__ */ jsx(Boxes, { size: 16 }) }),
@@ -956,7 +1027,26 @@ function TabletsTab({ data, update }) {
   const [importSummary, setImportSummary] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [selectedForHandover, setSelectedForHandover] = useState(/* @__PURE__ */ new Set());
+  const [statusFilter, setStatusFilter] = useState("");
+  const [locationFilter, setLocationFilter] = useState("");
+  const [tagFilter, setTagFilter] = useState("");
+  const [nadraFilter, setNadraFilter] = useState("");
+  const [sortBy, setSortBy] = useState("newest");
+  const [notice, setNotice] = useState(null);
+  const [flashId, setFlashId] = useState(null);
+  const [commentAuthor, setCommentAuthor] = useState("");
+  const [confirmDeleteComment, setConfirmDeleteComment] = useState(null);
   const fileInputRef = useRef(null);
+  useEffect(() => {
+    if (!flashId) return;
+    const tm = setTimeout(() => setFlashId(null), 6e3);
+    return () => clearTimeout(tm);
+  }, [flashId]);
+  useEffect(() => {
+    if (!notice) return;
+    const tm = setTimeout(() => setNotice(null), 9e3);
+    return () => clearTimeout(tm);
+  }, [notice]);
   const toggleSelectForHandover = (id) => setSelectedForHandover((prev) => {
     const next = new Set(prev);
     if (next.has(id)) next.delete(id);
@@ -965,10 +1055,93 @@ function TabletsTab({ data, update }) {
   });
   const hospitalName = (id) => data.hospitals.find((h) => h.id === id)?.name || "-";
   const staffName = (id) => data.staff.find((s) => s.id === id)?.name || "-";
-  const filtered = data.tablets.filter((t) => !search || [t.serialNumber, t.model].join(" ").toLowerCase().includes(search.toLowerCase()));
+  const hasActiveFilters = !!(search || statusFilter || locationFilter || tagFilter || nadraFilter);
+  const resetFilters = () => {
+    setSearch("");
+    setStatusFilter("");
+    setLocationFilter("");
+    setTagFilter("");
+    setNadraFilter("");
+  };
+  const announceAdded = (id, serial, wasExisting = false) => {
+    resetFilters();
+    setSortBy(wasExisting ? "updated" : "newest");
+    setView("devices");
+    setFlashId(id);
+    setNotice({ tone: "ok", text: wasExisting ? `Device ${serial} updated - shown at the top of the list.` : `Device ${serial} added - shown at the top of the list with a "New" tag.` });
+  };
+  const statusCounts = useMemo(() => {
+    const c = {};
+    data.tablets.forEach((t) => {
+      c[t.status] = (c[t.status] || 0) + 1;
+    });
+    return c;
+  }, [data.tablets]);
+  const usedTags = useMemo(() => {
+    let all = [];
+    data.tablets.forEach((t) => {
+      all = mergeTags(all, t.tags || []);
+    });
+    return all.sort((a, b) => a.localeCompare(b));
+  }, [data.tablets]);
+  const locationOptions = useMemo(() => {
+    const counts = {};
+    data.tablets.forEach((t) => {
+      if (t.currentHospitalId) counts[t.currentHospitalId] = (counts[t.currentHospitalId] || 0) + 1;
+    });
+    return data.hospitals.filter((h) => counts[h.id]).map((h) => ({ id: h.id, name: h.name, count: counts[h.id] }));
+  }, [data.tablets, data.hospitals]);
+  const filtered = useMemo(() => {
+    let list = data.tablets.map((t, idx) => ({ t, idx }));
+    if (statusFilter) list = list.filter(({ t }) => t.status === statusFilter);
+    if (locationFilter) list = list.filter(({ t }) => t.currentHospitalId === locationFilter);
+    if (tagFilter) list = list.filter(({ t }) => (t.tags || []).some((x) => sameTag(x, tagFilter)));
+    if (nadraFilter) list = list.filter(({ t }) => nadraFilter === "yes" ? !!t.nadraInstalled : !t.nadraInstalled);
+    const q = search.trim();
+    if (q) {
+      const byEnd = isDigitQuery(q) ? list.filter(({ t }) => endsWithDigits(t, q)) : [];
+      list = byEnd.length ? byEnd : list.filter(({ t }) => matchesQuery(deviceHaystack(t, data.hospitals, data.staff), q));
+    }
+    const created = (t) => t.createdAt ? new Date(t.createdAt).getTime() : 0;
+    const lastActivity = (t) => {
+      const h = t.history && t.history[0];
+      const v = h && (h.ts || h.date) || t.createdAt;
+      return v ? new Date(v).getTime() : 0;
+    };
+    list.sort((a, b) => {
+      if (sortBy === "oldest") return created(a.t) - created(b.t) || a.idx - b.idx;
+      if (sortBy === "updated") return lastActivity(b.t) - lastActivity(a.t) || b.idx - a.idx;
+      if (sortBy === "serial") return String(a.t.serialNumber).localeCompare(String(b.t.serialNumber), void 0, { numeric: true });
+      return created(b.t) - created(a.t) || b.idx - a.idx;
+    });
+    return list.map(({ t }) => t);
+  }, [data.tablets, data.hospitals, data.staff, search, statusFilter, locationFilter, tagFilter, nadraFilter, sortBy]);
+  const addTagToDevice = (id, tag) => update((prev) => ({
+    ...prev,
+    tablets: prev.tablets.map((t) => t.id === id ? { ...t, tags: mergeTags(t.tags || [], [tag.trim().replace(/^#/, "")]) } : t)
+  }));
+  const removeTagFromDevice = (id, tag) => update((prev) => ({
+    ...prev,
+    tablets: prev.tablets.map((t) => t.id === id ? { ...t, tags: (t.tags || []).filter((x) => !sameTag(x, tag)) } : t)
+  }));
+  const addCommentToDevice = (id, { text, author, tags }) => update((prev) => ({
+    ...prev,
+    tablets: prev.tablets.map((t) => t.id !== id ? t : {
+      ...t,
+      tags: mergeTags(t.tags || [], tags),
+      comments: [{ id: uid("cmt"), text: text.trim(), author: (author || "").trim(), tags, ts: nowISO() }, ...t.comments || []]
+    })
+  }));
+  const deleteCommentFromDevice = (id, commentId) => update((prev) => ({
+    ...prev,
+    tablets: prev.tablets.map((t) => t.id !== id ? t : { ...t, comments: (t.comments || []).filter((c) => c.id !== commentId) })
+  }));
+  const tagSuggestions = mergeTags(usedTags, TAG_PRESETS).concat((data.handoverOfficers || []).map((o) => `@${o.name}`));
+  const authorSuggestions = (data.handoverOfficers || []).map((o) => o.name);
   function processImportRows(rows) {
     const warnings = [];
     let created = 0, updated = 0;
+    const importStart = Date.now();
     const KNOWN_FIELD_ALIASES = {
       imei: ["imei", "imei no", "imei number", "imei/serial no", "serial number", "serial no", "serial", "device serial"],
       appInstalled: ["app installed", "nadra app", "nadra app installed", "app"],
@@ -1023,6 +1196,7 @@ function TabletsTab({ data, update }) {
         const extraNote = Object.keys(customFields).length ? ` Extra columns: ${Object.entries(customFields).map(([k, v]) => `${k}=${v}`).join(", ")}.` : "";
         const historyEntry = {
           date: todayISO(),
+          ts: nowISO(),
           type: existingIdx >= 0 ? "EDITED" : "ADDED",
           detail: `Imported from Excel.${hospital ? ` Hospital: ${hospital.name}.` : ""}${handedToRaw ? ` Handed to: ${handedToRaw}.` : ""} Status: ${status}.${extraNote}`
         };
@@ -1043,6 +1217,9 @@ function TabletsTab({ data, update }) {
             id: uid("tab"),
             serialNumber: imei,
             model: "IVAS Tablet",
+            createdAt: new Date(importStart - idx).toISOString(),
+            tags: [],
+            comments: [],
             currentHospitalId: hospital?.id || "",
             assignedStaffId,
             assignedStaffName,
@@ -1059,6 +1236,9 @@ function TabletsTab({ data, update }) {
       return { ...prev, tablets };
     });
     setImportSummary({ created, updated, warnings });
+    resetFilters();
+    setSortBy("newest");
+    setView("devices");
   }
   async function handleImportFile(e) {
     const file = e.target.files?.[0];
@@ -1080,25 +1260,43 @@ function TabletsTab({ data, update }) {
     }
   }
   function save(t) {
+    const isNewDevice = !data.tablets.some((x) => x.id === t.id);
+    if (isNewDevice) {
+      const dup = data.tablets.find((x) => String(x.serialNumber).trim().toLowerCase() === String(t.serialNumber).trim().toLowerCase());
+      if (dup) {
+        setShowForm(false);
+        setEditing(null);
+        resetFilters();
+        setSearch(dup.serialNumber);
+        setView("devices");
+        setFlashId(dup.id);
+        setExpanded(dup.id);
+        setNotice({ tone: "warn", text: `A device with IMEI/serial ${dup.serialNumber} already exists - it is shown below. No duplicate was created.` });
+        return;
+      }
+    }
     update((prev) => {
       const exists = prev.tablets.some((x) => x.id === t.id);
-      const history = exists ? [{ date: todayISO(), type: "EDITED", detail: "Device details updated" }, ...t.history || []] : [{ date: todayISO(), type: "ADDED", detail: "Device record created" }];
+      const history = exists ? [{ date: todayISO(), ts: nowISO(), type: "EDITED", detail: "Device details updated" }, ...t.history || []] : [{ date: todayISO(), ts: nowISO(), type: "ADDED", detail: "Device record created" }];
       return {
         ...prev,
-        tablets: exists ? prev.tablets.map((x) => x.id === t.id ? { ...t, history } : x) : [...prev.tablets, { ...t, history }]
+        tablets: exists ? prev.tablets.map((x) => x.id === t.id ? { ...t, history } : x) : [...prev.tablets, { ...t, createdAt: nowISO(), comments: [], history }]
       };
     });
     setShowForm(false);
     setEditing(null);
+    if (isNewDevice) announceAdded(t.id, t.serialNumber);
   }
   function remove(id) {
     update((prev) => ({ ...prev, tablets: prev.tablets.filter((x) => x.id !== id) }));
   }
   function takeoverFromSource(payload) {
+    const newId = uid("tab");
     update((prev) => {
       const conditionOk = payload.overallCondition !== "Damaged";
       const historyEntry = {
         date: payload.date,
+        ts: nowISO(),
         type: "TAKEOVER_SOURCE",
         detail: `Received from ${payload.source}${payload.receivedBy ? ` by ${payload.receivedBy}` : ""} into ${hospitalName(payload.warehouseId)}. Condition: ${payload.overallCondition}. Checklist passed: ${payload.checklist.filter(Boolean).length}/${payload.checklistLabels.length}.${payload.remarks ? " Remarks: " + payload.remarks : ""}`
       };
@@ -1116,9 +1314,12 @@ function TabletsTab({ data, update }) {
         };
       }
       const newTablet = {
-        id: uid("tab"),
+        id: newId,
         serialNumber: payload.serialNumber,
         model: payload.model,
+        createdAt: nowISO(),
+        tags: [],
+        comments: [],
         currentHospitalId: payload.warehouseId,
         assignedStaffId: null,
         nadraInstalled: false,
@@ -1130,6 +1331,7 @@ function TabletsTab({ data, update }) {
       return { ...prev, tablets: [...prev.tablets, newTablet] };
     });
     setTakeoverSourceTablet(null);
+    announceAdded(payload.tabletId || newId, payload.serialNumber, !!payload.tabletId);
   }
   function handover(tablet, payload) {
     update((prev) => ({
@@ -1141,6 +1343,7 @@ function TabletsTab({ data, update }) {
         status: "Assigned",
         history: [{
           date: payload.date,
+          ts: nowISO(),
           type: "HANDOVER",
           detail: `Handed over to ${hospitalName(payload.hospitalId)} / ${staffName(payload.staffId)}${payload.handedOverBy ? ` by ${payload.handedOverBy}` : ""}. Condition: ${payload.condition}. Accessories given: ${payload.accessories.join(", ") || "None"}.${payload.remarks ? " Remarks: " + payload.remarks : ""}`
         }, ...t.history || []]
@@ -1158,6 +1361,7 @@ function TabletsTab({ data, update }) {
         remarks: payload.remarks,
         history: [{
           date: payload.date,
+          ts: nowISO(),
           type: "TAKEOVER_HOSPITAL",
           detail: `Taken over from ${hospitalName(t.currentHospitalId)}${payload.receivedBy ? ` by ${payload.receivedBy}` : ""}. Condition: ${payload.condition}. Accessories returned: ${payload.accessories.join(", ") || "None"}.${payload.inspectionNotes ? " Inspection: " + payload.inspectionNotes : ""}${payload.remarks ? " Remarks: " + payload.remarks : ""}`
         }, ...t.history || []]
@@ -1178,6 +1382,7 @@ function TabletsTab({ data, update }) {
           status: "Assigned",
           history: [{
             date: row.date,
+            ts: nowISO(),
             type: "HANDOVER",
             detail: `Handed over to ${hospitalName(letter.hospitalId)} / ${letter.takenOverName}${letter.takenOverDesignation ? ` (${letter.takenOverDesignation})` : ""} by ${letter.handingOverName}${letter.handingOverDesignation ? ` (${letter.handingOverDesignation})` : ""}. Counter: ${row.counter || "-"}. Status: ${row.status || "-"}.${letter.refNo ? ` Ref: ${letter.refNo}.` : ""}`
           }, ...t.history || []]
@@ -1190,6 +1395,7 @@ function TabletsTab({ data, update }) {
         const idx = barcodeRolls.findIndex((b) => b.serialNumber.trim().toLowerCase() === serial.toLowerCase());
         const historyEntry = {
           date: row.date,
+          ts: nowISO(),
           type: "HANDOVER",
           detail: `Handed over to ${hospitalName(letter.hospitalId)} / ${letter.takenOverName} by ${letter.handingOverName}. Counter: ${row.counter || "-"}. Status: ${row.status || "-"}.${letter.refNo ? ` Ref: ${letter.refNo}.` : ""}`
         };
@@ -1257,6 +1463,7 @@ function TabletsTab({ data, update }) {
             assignedStaffName: null,
             history: [{
               date: asOld.date,
+              ts: nowISO(),
               type: "REPLACED_OUT",
               detail: `Replaced with new device IMEI ${newSerial(asOld.newTabletId)} at ${hospitalName(letter.hospitalId)}. Reason: ${asOld.reason || "-"}. Processed by ${letter.handingOverName}.${letter.refNo ? ` Ref: ${letter.refNo}.` : ""}`
             }, ...t.history || []]
@@ -1271,6 +1478,7 @@ function TabletsTab({ data, update }) {
             status: "Assigned",
             history: [{
               date: asNew.date,
+              ts: nowISO(),
               type: "REPLACED_IN",
               detail: `Issued to ${hospitalName(letter.hospitalId)} / ${letter.takenOverName} replacing old device IMEI ${newSerial(asNew.oldTabletId)}. Reason: ${asNew.reason || "-"}. Counter: ${asNew.counter || "-"}.${letter.refNo ? ` Ref: ${letter.refNo}.` : ""}`
             }, ...t.history || []]
@@ -1284,17 +1492,73 @@ function TabletsTab({ data, update }) {
   const allLogEntries = useMemo(() => {
     const rows = [];
     data.tablets.forEach((t) => (t.history || []).forEach((h) => rows.push({ ...h, tablet: t })));
-    return rows.sort((a, b) => a.date < b.date ? 1 : -1);
+    return rows.sort((a, b) => String(b.ts || b.date).localeCompare(String(a.ts || a.date)));
   }, [data.tablets]);
-  const filteredLog = allLogEntries.filter((e) => !search || [e.tablet.serialNumber, e.detail].join(" ").toLowerCase().includes(search.toLowerCase()));
+  const renderExpanded = (t) => /* @__PURE__ */ jsxs("div", { className: "grid grid-cols-1 gap-5 lg:grid-cols-2", children: [
+    /* @__PURE__ */ jsx(
+      DeviceNotesPanel,
+      {
+        tablet: t,
+        tagSuggestions,
+        authorSuggestions,
+        author: commentAuthor,
+        setAuthor: setCommentAuthor,
+        onAddTag: addTagToDevice,
+        onRemoveTag: removeTagFromDevice,
+        onAddComment: addCommentToDevice,
+        onAskDeleteComment: (tabletId, commentId) => setConfirmDeleteComment({ tabletId, commentId }),
+        onTagClick: (tg) => setTagFilter(tg)
+      }
+    ),
+    /* @__PURE__ */ jsxs("div", { children: [
+      /* @__PURE__ */ jsx("p", { className: "mb-2 text-xs font-semibold uppercase text-slate-400", children: "Device details" }),
+      /* @__PURE__ */ jsxs("dl", { className: "mb-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs", children: [
+        /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: "Added to system" }),
+        /* @__PURE__ */ jsx("dd", { className: "text-slate-700", children: t.createdAt ? fmtDateTime(t.createdAt) : "Before time tracking started" }),
+        /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: "Last activity" }),
+        /* @__PURE__ */ jsx("dd", { className: "text-slate-700", children: t.history && t.history[0] ? t.history[0].ts ? fmtDateTime(t.history[0].ts) : fmtDate(t.history[0].date) : "-" }),
+        t.remarks && /* @__PURE__ */ jsxs(Fragment2, { children: [
+          /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: "Remarks" }),
+          /* @__PURE__ */ jsx("dd", { className: "text-slate-700", children: t.remarks })
+        ] })
+      ] }),
+      t.customFields && Object.keys(t.customFields).length > 0 && /* @__PURE__ */ jsxs("div", { className: "mb-3", children: [
+        /* @__PURE__ */ jsx("p", { className: "mb-1.5 text-xs font-semibold uppercase text-slate-400", children: "Additional imported fields" }),
+        /* @__PURE__ */ jsx("div", { className: "flex flex-wrap gap-1.5", children: Object.entries(t.customFields).map(([k, v]) => /* @__PURE__ */ jsxs(Badge, { tone: "slate", children: [
+          k,
+          ": ",
+          v
+        ] }, k)) })
+      ] }),
+      /* @__PURE__ */ jsx("p", { className: "mb-2 text-xs font-semibold uppercase text-slate-400", children: "Custody history" }),
+      !t.history || t.history.length === 0 ? /* @__PURE__ */ jsx("p", { className: "text-xs text-slate-400", children: "No custody events recorded yet." }) : /* @__PURE__ */ jsx("ol", { className: "flex flex-col gap-2.5", children: t.history.map((h, i) => {
+        const meta = custodyMeta(h.type);
+        const Icon = meta.icon;
+        return /* @__PURE__ */ jsxs("li", { className: "flex gap-2.5 text-xs", children: [
+          /* @__PURE__ */ jsx("span", { className: "mt-0.5 shrink-0", style: { color: meta.color }, children: /* @__PURE__ */ jsx(Icon, { size: 14 }) }),
+          /* @__PURE__ */ jsxs("div", { children: [
+            /* @__PURE__ */ jsxs("p", { children: [
+              /* @__PURE__ */ jsx("span", { className: "font-medium text-slate-700", children: meta.label }),
+              " ",
+              /* @__PURE__ */ jsxs("span", { className: "text-slate-400", title: h.ts ? `Recorded ${fmtDateTime(h.ts)}` : void 0, children: [
+                "- ",
+                fmtDate(h.date),
+                h.ts ? `, ${fmtTime(h.ts)}` : ""
+              ] })
+            ] }),
+            /* @__PURE__ */ jsx("p", { className: "text-slate-500", children: h.detail })
+          ] })
+        ] }, i);
+      }) })
+    ] })
+  ] });
+  const filteredLog = allLogEntries.filter((e) => matchesQuery(`${e.tablet.serialNumber} ${e.detail} ${custodyMeta(e.type).label}`.toLowerCase(), search));
   return /* @__PURE__ */ jsxs("div", { children: [
     /* @__PURE__ */ jsxs(
       Toolbar,
       {
         title: "Tablet assets - handover / takeover",
         subtitle: "Full chain of custody: receive from source, inspect, hand over to hospitals, and take back.",
-        search,
-        setSearch,
         children: [
           /* @__PURE__ */ jsxs(Btn, { variant: "primary", onClick: () => setTakeoverSourceTablet({}), children: [
             /* @__PURE__ */ jsx(Inbox, { size: 15 }),
@@ -1332,6 +1596,72 @@ function TabletsTab({ data, update }) {
       /* @__PURE__ */ jsx("button", { onClick: () => setView("devices"), className: cx("rounded px-3 py-1.5 text-sm font-medium", view === "devices" ? "bg-white shadow-sm text-slate-900" : "text-slate-500"), children: "Devices" }),
       /* @__PURE__ */ jsx("button", { onClick: () => setView("log"), className: cx("rounded px-3 py-1.5 text-sm font-medium", view === "log" ? "bg-white shadow-sm text-slate-900" : "text-slate-500"), children: "Handover / takeover log" })
     ] }),
+    notice && /* @__PURE__ */ jsxs("div", { className: cx("mb-4 flex items-start justify-between gap-2 rounded-md border px-3 py-2.5 text-sm", notice.tone === "warn" ? "border-amber-200 bg-amber-50 text-amber-800" : "border-emerald-200 bg-emerald-50 text-emerald-800"), children: [
+      /* @__PURE__ */ jsx("p", { className: "font-medium", children: notice.text }),
+      /* @__PURE__ */ jsx("button", { type: "button", onClick: () => setNotice(null), className: "shrink-0 opacity-60 hover:opacity-100", children: /* @__PURE__ */ jsx(X, { size: 14 }) })
+    ] }),
+    /* @__PURE__ */ jsxs("div", { className: "mb-4 rounded-lg border border-slate-200 bg-white p-3", children: [
+      /* @__PURE__ */ jsxs("div", { className: "relative", children: [
+        /* @__PURE__ */ jsx(Search, { size: 16, className: "absolute left-3 top-3 text-slate-400" }),
+        /* @__PURE__ */ jsx(
+          TextInput,
+          {
+            value: search,
+            onChange: (e) => setSearch(e.target.value),
+            placeholder: "Search last 3-4 digits of IMEI, hospital, staff, tag, comment...",
+            className: "py-2.5 pl-9 pr-9"
+          }
+        ),
+        search && /* @__PURE__ */ jsx("button", { type: "button", onClick: () => setSearch(""), title: "Clear search", className: "absolute right-2.5 top-2.5 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700", children: /* @__PURE__ */ jsx(X, { size: 16 }) })
+      ] }),
+      /* @__PURE__ */ jsx("p", { className: "mt-1 text-[11px] text-slate-400", children: isDigitQuery(search) && filtered.length > 0 && filtered.every((x) => endsWithDigits(x, search)) ? `Showing devices whose IMEI ends with ${search.trim()}` : 'Tip: type the last 3-4 digits of the IMEI (e.g. 4821). Multiple words narrow results, e.g. "faulty 4821".' }),
+      view === "devices" && /* @__PURE__ */ jsxs(Fragment2, { children: [
+        /* @__PURE__ */ jsx("div", { className: "mt-2.5 flex flex-wrap gap-1.5", children: [["", "All", data.tablets.length], ...TABLET_STATUSES.filter((st) => statusCounts[st]).map((st) => [st, st, statusCounts[st]])].map(([val, label, count]) => /* @__PURE__ */ jsxs(
+          "button",
+          {
+            type: "button",
+            onClick: () => setStatusFilter(val && statusFilter === val ? "" : val),
+            className: cx("rounded-full border px-2.5 py-1 text-xs font-medium transition-colors", statusFilter === val ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 text-slate-600 hover:bg-slate-50"),
+            children: [
+              label,
+              " ",
+              /* @__PURE__ */ jsx("span", { className: statusFilter === val ? "text-slate-300" : "text-slate-400", children: count })
+            ]
+          },
+          val || "all"
+        )) }),
+        /* @__PURE__ */ jsxs("div", { className: "mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4", children: [
+          /* @__PURE__ */ jsxs(Select, { value: locationFilter, onChange: (e) => setLocationFilter(e.target.value), children: [
+            /* @__PURE__ */ jsx("option", { value: "", children: "All locations" }),
+            locationOptions.map((l) => /* @__PURE__ */ jsxs("option", { value: l.id, children: [
+              l.name,
+              " (",
+              l.count,
+              ")"
+            ] }, l.id))
+          ] }),
+          /* @__PURE__ */ jsxs(Select, { value: tagFilter, onChange: (e) => setTagFilter(e.target.value), children: [
+            /* @__PURE__ */ jsx("option", { value: "", children: "All tags" }),
+            usedTags.map((tg) => /* @__PURE__ */ jsx("option", { value: tg, children: tg.startsWith("@") ? tg : `#${tg}` }, tg))
+          ] }),
+          /* @__PURE__ */ jsxs(Select, { value: nadraFilter, onChange: (e) => setNadraFilter(e.target.value), children: [
+            /* @__PURE__ */ jsx("option", { value: "", children: "NADRA app: any" }),
+            /* @__PURE__ */ jsx("option", { value: "yes", children: "NADRA app installed" }),
+            /* @__PURE__ */ jsx("option", { value: "no", children: "NADRA app not installed" })
+          ] }),
+          /* @__PURE__ */ jsxs(Select, { value: sortBy, onChange: (e) => setSortBy(e.target.value), children: [
+            /* @__PURE__ */ jsx("option", { value: "newest", children: "Sort: Newest added first" }),
+            /* @__PURE__ */ jsx("option", { value: "updated", children: "Sort: Recently updated" }),
+            /* @__PURE__ */ jsx("option", { value: "oldest", children: "Sort: Oldest first" }),
+            /* @__PURE__ */ jsx("option", { value: "serial", children: "Sort: IMEI / serial" })
+          ] })
+        ] })
+      ] }),
+      /* @__PURE__ */ jsxs("div", { className: "mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500", children: [
+        /* @__PURE__ */ jsx("span", { children: view === "devices" ? `Showing ${filtered.length} of ${data.tablets.length} device${data.tablets.length === 1 ? "" : "s"}` : `Showing ${filteredLog.length} of ${allLogEntries.length} event${allLogEntries.length === 1 ? "" : "s"}` }),
+        hasActiveFilters && /* @__PURE__ */ jsx("button", { type: "button", onClick: resetFilters, className: "font-medium text-slate-700 underline hover:text-slate-900", children: "Clear search & filters" })
+      ] })
+    ] }),
     importSummary && /* @__PURE__ */ jsxs("div", { className: "mb-4 rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800", children: [
       /* @__PURE__ */ jsxs("div", { className: "flex items-start justify-between gap-2", children: [
         /* @__PURE__ */ jsxs("p", { className: "font-medium", children: [
@@ -1366,89 +1696,146 @@ function TabletsTab({ data, update }) {
         ] })
       ] })
     ] }),
-    view === "devices" ? data.tablets.length === 0 ? /* @__PURE__ */ jsx(EmptyState, { icon: TabletIcon, title: "No devices registered", subtitle: "Use 'Takeover device' to record a device received from DHO office or another source." }) : /* @__PURE__ */ jsx("div", { className: "overflow-x-auto rounded-lg border border-slate-200 bg-white", children: /* @__PURE__ */ jsxs("table", { className: "w-full min-w-[720px] text-sm", children: [
-      /* @__PURE__ */ jsx("thead", { className: "bg-slate-50 text-left text-xs uppercase text-slate-400", children: /* @__PURE__ */ jsxs("tr", { children: [
-        /* @__PURE__ */ jsx("th", { className: "w-6 py-2.5 pl-4" }),
-        /* @__PURE__ */ jsx("th", { className: "w-6" }),
-        /* @__PURE__ */ jsx("th", { children: "Serial number" }),
-        /* @__PURE__ */ jsx("th", { children: "Status" }),
-        /* @__PURE__ */ jsx("th", { children: "Current location" }),
-        /* @__PURE__ */ jsx("th", { children: "Assigned staff" }),
-        /* @__PURE__ */ jsx("th", { children: "NADRA app" }),
-        /* @__PURE__ */ jsx("th", { children: "Battery" }),
-        /* @__PURE__ */ jsx("th", { className: "text-right pr-4", children: "Actions" })
-      ] }) }),
-      /* @__PURE__ */ jsx("tbody", { children: filtered.map((t) => {
-        const isOpen = expanded === t.id;
-        const eligibleForHandover = t.status === "In Stock";
-        return /* @__PURE__ */ jsxs(Fragment, { children: [
-          /* @__PURE__ */ jsxs("tr", { className: "border-t border-slate-100 hover:bg-slate-50", children: [
-            /* @__PURE__ */ jsx("td", { className: "pl-4", children: eligibleForHandover && /* @__PURE__ */ jsx(
-              "input",
-              {
-                type: "checkbox",
-                checked: selectedForHandover.has(t.id),
-                onChange: () => toggleSelectForHandover(t.id),
-                title: "Select for handover"
-              }
-            ) }),
-            /* @__PURE__ */ jsx("td", { children: /* @__PURE__ */ jsx("button", { onClick: () => setExpanded(isOpen ? null : t.id), className: "text-slate-400 hover:text-slate-700", children: /* @__PURE__ */ jsx(ChevronDown, { size: 15, className: cx("transition-transform", isOpen && "rotate-180") }) }) }),
-            /* @__PURE__ */ jsxs("td", { className: "py-2.5 font-medium text-slate-700", children: [
-              t.serialNumber,
-              /* @__PURE__ */ jsx("p", { className: "text-xs font-normal text-slate-400", children: t.model })
-            ] }),
-            /* @__PURE__ */ jsx("td", { children: /* @__PURE__ */ jsx(Badge, { tone: t.status === "Assigned" ? "blue" : t.status === "In Stock" ? "green" : t.status === "Damaged" || t.status === "Lost" ? "red" : "amber", children: t.status }) }),
-            /* @__PURE__ */ jsx("td", { className: "text-slate-600", children: t.currentHospitalId ? hospitalName(t.currentHospitalId) : "-" }),
-            /* @__PURE__ */ jsx("td", { className: "text-slate-600", children: staffLabel(t) }),
-            /* @__PURE__ */ jsx("td", { children: t.nadraInstalled ? /* @__PURE__ */ jsx(Badge, { tone: "green", children: "Installed" }) : /* @__PURE__ */ jsx(Badge, { children: "Not installed" }) }),
-            /* @__PURE__ */ jsx("td", { className: "text-slate-600", children: t.batteryHealth ? `${t.batteryHealth}%` : "-" }),
-            /* @__PURE__ */ jsx("td", { className: "pr-4", children: /* @__PURE__ */ jsxs("div", { className: "flex justify-end gap-1", children: [
-              t.status === "Assigned" ? /* @__PURE__ */ jsxs(Btn, { className: "py-1 px-2 text-xs", onClick: () => setTakeoverHospitalTablet(t), children: [
-                /* @__PURE__ */ jsx(ClipboardCheck, { size: 13 }),
-                " Takeover"
-              ] }) : /* @__PURE__ */ jsxs(Btn, { className: "py-1 px-2 text-xs", onClick: () => setHandoverTablet(t), children: [
-                /* @__PURE__ */ jsx(Send, { size: 13 }),
-                " Handover"
-              ] }),
-              /* @__PURE__ */ jsx("button", { className: "rounded p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700", onClick: () => {
-                setEditing(t);
-                setShowForm(true);
-              }, children: /* @__PURE__ */ jsx(Pencil, { size: 14 }) }),
-              /* @__PURE__ */ jsx("button", { title: "Delete device", className: "rounded p-1.5 text-slate-400 hover:bg-red-100 hover:text-red-600", onClick: () => setConfirmDeleteId(t.id), children: /* @__PURE__ */ jsx(Trash2, { size: 14 }) })
-            ] }) })
-          ] }),
-          isOpen && /* @__PURE__ */ jsx("tr", { className: "bg-slate-50/70 border-t border-slate-100", children: /* @__PURE__ */ jsxs("td", { colSpan: 9, className: "px-4 py-3", children: [
-            t.customFields && Object.keys(t.customFields).length > 0 && /* @__PURE__ */ jsxs("div", { className: "mb-3", children: [
-              /* @__PURE__ */ jsx("p", { className: "mb-1.5 text-xs font-semibold uppercase text-slate-400", children: "Additional imported fields" }),
-              /* @__PURE__ */ jsx("div", { className: "flex flex-wrap gap-1.5", children: Object.entries(t.customFields).map(([k, v]) => /* @__PURE__ */ jsxs(Badge, { tone: "slate", children: [
-                k,
-                ": ",
-                v
-              ] }, k)) })
-            ] }),
-            /* @__PURE__ */ jsx("p", { className: "mb-2 text-xs font-semibold uppercase text-slate-400", children: "Custody history" }),
-            !t.history || t.history.length === 0 ? /* @__PURE__ */ jsx("p", { className: "text-xs text-slate-400", children: "No custody events recorded yet." }) : /* @__PURE__ */ jsx("ol", { className: "flex flex-col gap-2.5", children: t.history.map((h, i) => {
-              const meta = custodyMeta(h.type);
-              const Icon = meta.icon;
-              return /* @__PURE__ */ jsxs("li", { className: "flex gap-2.5 text-xs", children: [
-                /* @__PURE__ */ jsx("span", { className: "mt-0.5 shrink-0", style: { color: meta.color }, children: /* @__PURE__ */ jsx(Icon, { size: 14 }) }),
-                /* @__PURE__ */ jsxs("div", { children: [
-                  /* @__PURE__ */ jsxs("p", { children: [
-                    /* @__PURE__ */ jsx("span", { className: "font-medium text-slate-700", children: meta.label }),
-                    " ",
-                    /* @__PURE__ */ jsxs("span", { className: "text-slate-400", children: [
-                      "- ",
-                      fmtDate(h.date)
-                    ] })
+    view === "devices" ? data.tablets.length === 0 ? /* @__PURE__ */ jsx(EmptyState, { icon: TabletIcon, title: "No devices registered", subtitle: "Use 'Takeover device' to record a device received from DHO office or another source." }) : filtered.length === 0 ? /* @__PURE__ */ jsxs("div", { className: "rounded-lg border border-slate-200 bg-white pb-6", children: [
+      /* @__PURE__ */ jsx(EmptyState, { icon: Search, title: "No devices match your search or filters", subtitle: "Try fewer words, or clear the filters." }),
+      /* @__PURE__ */ jsx("div", { className: "text-center", children: /* @__PURE__ */ jsx(Btn, { onClick: resetFilters, children: "Clear search & filters" }) })
+    ] }) : /* @__PURE__ */ jsxs(Fragment2, { children: [
+      /* @__PURE__ */ jsx("div", { className: "hidden md:block overflow-x-auto rounded-lg border border-slate-200 bg-white", children: /* @__PURE__ */ jsxs("table", { className: "w-full min-w-[720px] text-sm", children: [
+        /* @__PURE__ */ jsx("thead", { className: "bg-slate-50 text-left text-xs uppercase text-slate-400", children: /* @__PURE__ */ jsxs("tr", { children: [
+          /* @__PURE__ */ jsx("th", { className: "w-6 py-2.5 pl-4" }),
+          /* @__PURE__ */ jsx("th", { className: "w-6" }),
+          /* @__PURE__ */ jsx("th", { children: "Serial number" }),
+          /* @__PURE__ */ jsx("th", { children: "Status" }),
+          /* @__PURE__ */ jsx("th", { children: "Current location" }),
+          /* @__PURE__ */ jsx("th", { children: "Assigned staff" }),
+          /* @__PURE__ */ jsx("th", { children: "NADRA app" }),
+          /* @__PURE__ */ jsx("th", { children: "Battery" }),
+          /* @__PURE__ */ jsx("th", { className: "text-right pr-4", children: "Actions" })
+        ] }) }),
+        /* @__PURE__ */ jsx("tbody", { children: filtered.map((t) => {
+          const isOpen = expanded === t.id;
+          const eligibleForHandover = t.status === "In Stock";
+          return /* @__PURE__ */ jsxs(Fragment, { children: [
+            /* @__PURE__ */ jsxs("tr", { className: cx("border-t border-slate-100 hover:bg-slate-50 transition-colors", flashId === t.id && "bg-emerald-50"), children: [
+              /* @__PURE__ */ jsx("td", { className: "pl-4", children: eligibleForHandover && /* @__PURE__ */ jsx(
+                "input",
+                {
+                  type: "checkbox",
+                  checked: selectedForHandover.has(t.id),
+                  onChange: () => toggleSelectForHandover(t.id),
+                  title: "Select for handover"
+                }
+              ) }),
+              /* @__PURE__ */ jsx("td", { children: /* @__PURE__ */ jsx("button", { onClick: () => setExpanded(isOpen ? null : t.id), className: "text-slate-400 hover:text-slate-700", children: /* @__PURE__ */ jsx(ChevronDown, { size: 15, className: cx("transition-transform", isOpen && "rotate-180") }) }) }),
+              /* @__PURE__ */ jsxs("td", { className: "py-2.5 pr-2 font-medium text-slate-700", children: [
+                /* @__PURE__ */ jsxs("div", { className: "flex flex-wrap items-center gap-1.5", children: [
+                  /* @__PURE__ */ jsx("span", { className: "font-mono", children: /* @__PURE__ */ jsx(SerialText, { value: t.serialNumber, query: search }) }),
+                  isRecent(t.createdAt) && /* @__PURE__ */ jsx("span", { className: "rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-700", children: "New" })
+                ] }),
+                /* @__PURE__ */ jsx("p", { className: "text-xs font-normal text-slate-400", children: /* @__PURE__ */ jsx(Highlight, { text: t.model, query: search }) }),
+                t.createdAt && /* @__PURE__ */ jsxs("p", { className: "text-[11px] font-normal text-slate-400", children: [
+                  "Added ",
+                  fmtDateTime(t.createdAt)
+                ] }),
+                ((t.tags || []).length > 0 || (t.comments || []).length > 0) && /* @__PURE__ */ jsxs("div", { className: "mt-1 flex flex-wrap items-center gap-1", children: [
+                  (t.tags || []).slice(0, 3).map((tg) => /* @__PURE__ */ jsx("button", { type: "button", onClick: () => setTagFilter(tg), title: "Show all devices with this tag", className: "rounded-full bg-blue-50 px-1.5 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100", children: tg.startsWith("@") ? tg : `#${tg}` }, tg)),
+                  (t.tags || []).length > 3 && /* @__PURE__ */ jsxs("span", { className: "text-[11px] font-normal text-slate-400", children: [
+                    "+",
+                    (t.tags || []).length - 3
                   ] }),
-                  /* @__PURE__ */ jsx("p", { className: "text-slate-500", children: h.detail })
+                  (t.comments || []).length > 0 && /* @__PURE__ */ jsxs("button", { type: "button", onClick: () => setExpanded(t.id), title: "Open comments", className: "inline-flex items-center gap-0.5 text-[11px] font-normal text-slate-500 hover:text-slate-800", children: [
+                    /* @__PURE__ */ jsx(MessageSquare, { size: 11 }),
+                    " ",
+                    (t.comments || []).length
+                  ] })
                 ] })
-              ] }, i);
-            }) })
-          ] }) })
+              ] }),
+              /* @__PURE__ */ jsx("td", { children: /* @__PURE__ */ jsx(Badge, { tone: t.status === "Assigned" ? "blue" : t.status === "In Stock" ? "green" : t.status === "Damaged" || t.status === "Lost" ? "red" : "amber", children: t.status }) }),
+              /* @__PURE__ */ jsx("td", { className: "text-slate-600", children: t.currentHospitalId ? hospitalName(t.currentHospitalId) : "-" }),
+              /* @__PURE__ */ jsx("td", { className: "text-slate-600", children: staffLabel(t) }),
+              /* @__PURE__ */ jsx("td", { children: t.nadraInstalled ? /* @__PURE__ */ jsx(Badge, { tone: "green", children: "Installed" }) : /* @__PURE__ */ jsx(Badge, { children: "Not installed" }) }),
+              /* @__PURE__ */ jsx("td", { className: "text-slate-600", children: t.batteryHealth ? `${t.batteryHealth}%` : "-" }),
+              /* @__PURE__ */ jsx("td", { className: "pr-4", children: /* @__PURE__ */ jsxs("div", { className: "flex justify-end gap-1", children: [
+                t.status === "Assigned" ? /* @__PURE__ */ jsxs(Btn, { className: "py-1 px-2 text-xs", onClick: () => setTakeoverHospitalTablet(t), children: [
+                  /* @__PURE__ */ jsx(ClipboardCheck, { size: 13 }),
+                  " Takeover"
+                ] }) : /* @__PURE__ */ jsxs(Btn, { className: "py-1 px-2 text-xs", onClick: () => setHandoverTablet(t), children: [
+                  /* @__PURE__ */ jsx(Send, { size: 13 }),
+                  " Handover"
+                ] }),
+                /* @__PURE__ */ jsx("button", { className: "rounded p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700", onClick: () => {
+                  setEditing(t);
+                  setShowForm(true);
+                }, children: /* @__PURE__ */ jsx(Pencil, { size: 14 }) }),
+                /* @__PURE__ */ jsx("button", { title: "Delete device", className: "rounded p-1.5 text-slate-400 hover:bg-red-100 hover:text-red-600", onClick: () => setConfirmDeleteId(t.id), children: /* @__PURE__ */ jsx(Trash2, { size: 14 }) })
+              ] }) })
+            ] }),
+            isOpen && /* @__PURE__ */ jsx("tr", { className: "bg-slate-50/70 border-t border-slate-100", children: /* @__PURE__ */ jsx("td", { colSpan: 9, className: "px-4 py-3", children: renderExpanded(t) }) })
+          ] }, t.id);
+        }) })
+      ] }) }),
+      /* @__PURE__ */ jsx("div", { className: "flex flex-col gap-3 md:hidden", children: filtered.map((t) => {
+        const isOpen = expanded === t.id;
+        return /* @__PURE__ */ jsxs("div", { className: cx("rounded-lg border p-3 transition-colors", flashId === t.id ? "border-emerald-300 bg-emerald-50" : "border-slate-200 bg-white"), children: [
+          /* @__PURE__ */ jsxs("div", { className: "flex items-start justify-between gap-2", children: [
+            /* @__PURE__ */ jsxs("div", { className: "min-w-0", children: [
+              /* @__PURE__ */ jsx("p", { className: "break-all font-mono text-base text-slate-800", children: /* @__PURE__ */ jsx(SerialText, { value: t.serialNumber, query: search }) }),
+              /* @__PURE__ */ jsx("p", { className: "text-xs text-slate-400", children: t.model }),
+              t.createdAt && /* @__PURE__ */ jsxs("p", { className: "text-[11px] text-slate-400", children: [
+                "Added ",
+                fmtDateTime(t.createdAt)
+              ] })
+            ] }),
+            /* @__PURE__ */ jsxs("div", { className: "flex shrink-0 flex-col items-end gap-1", children: [
+              /* @__PURE__ */ jsx(Badge, { tone: statusTone(t.status), children: t.status }),
+              isRecent(t.createdAt) && /* @__PURE__ */ jsx("span", { className: "rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-700", children: "New" })
+            ] })
+          ] }),
+          /* @__PURE__ */ jsxs("dl", { className: "mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs", children: [
+            /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: "Location" }),
+            /* @__PURE__ */ jsx("dd", { className: "text-slate-700", children: t.currentHospitalId ? hospitalName(t.currentHospitalId) : "-" }),
+            /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: "Staff" }),
+            /* @__PURE__ */ jsx("dd", { className: "text-slate-700", children: staffLabel(t) }),
+            /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: "NADRA app" }),
+            /* @__PURE__ */ jsx("dd", { className: "text-slate-700", children: t.nadraInstalled ? "Installed" : "Not installed" }),
+            /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: "Battery" }),
+            /* @__PURE__ */ jsx("dd", { className: "text-slate-700", children: t.batteryHealth ? `${t.batteryHealth}%` : "-" })
+          ] }),
+          ((t.tags || []).length > 0 || (t.comments || []).length > 0) && /* @__PURE__ */ jsxs("div", { className: "mt-2 flex flex-wrap items-center gap-1", children: [
+            (t.tags || []).map((tg) => /* @__PURE__ */ jsx("button", { type: "button", onClick: () => setTagFilter(tg), className: "rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700", children: tg.startsWith("@") ? tg : `#${tg}` }, tg)),
+            (t.comments || []).length > 0 && /* @__PURE__ */ jsxs("span", { className: "inline-flex items-center gap-0.5 text-[11px] text-slate-500", children: [
+              /* @__PURE__ */ jsx(MessageSquare, { size: 11 }),
+              " ",
+              (t.comments || []).length
+            ] })
+          ] }),
+          /* @__PURE__ */ jsxs("div", { className: "mt-3 flex flex-wrap items-center gap-2", children: [
+            t.status === "In Stock" && /* @__PURE__ */ jsxs("label", { className: "flex items-center gap-1.5 rounded-md border border-slate-200 px-2 py-1.5 text-xs text-slate-600", children: [
+              /* @__PURE__ */ jsx("input", { type: "checkbox", className: "h-4 w-4", checked: selectedForHandover.has(t.id), onChange: () => toggleSelectForHandover(t.id) }),
+              " Select"
+            ] }),
+            t.status === "Assigned" ? /* @__PURE__ */ jsxs(Btn, { className: "py-2 px-3 text-xs", onClick: () => setTakeoverHospitalTablet(t), children: [
+              /* @__PURE__ */ jsx(ClipboardCheck, { size: 14 }),
+              " Takeover"
+            ] }) : /* @__PURE__ */ jsxs(Btn, { className: "py-2 px-3 text-xs", onClick: () => setHandoverTablet(t), children: [
+              /* @__PURE__ */ jsx(Send, { size: 14 }),
+              " Handover"
+            ] }),
+            /* @__PURE__ */ jsxs(Btn, { className: "py-2 px-3 text-xs", onClick: () => setExpanded(isOpen ? null : t.id), children: [
+              /* @__PURE__ */ jsx(MessageSquare, { size: 14 }),
+              " ",
+              isOpen ? "Hide" : "Details"
+            ] }),
+            /* @__PURE__ */ jsx("button", { className: "rounded p-2 text-slate-400 hover:bg-slate-200", "aria-label": "Edit", onClick: () => {
+              setEditing(t);
+              setShowForm(true);
+            }, children: /* @__PURE__ */ jsx(Pencil, { size: 16 }) }),
+            /* @__PURE__ */ jsx("button", { className: "rounded p-2 text-slate-400 hover:bg-red-100 hover:text-red-600", "aria-label": "Delete", onClick: () => setConfirmDeleteId(t.id), children: /* @__PURE__ */ jsx(Trash2, { size: 16 }) })
+          ] }),
+          isOpen && /* @__PURE__ */ jsx("div", { className: "mt-3 border-t border-slate-200 pt-3", children: renderExpanded(t) })
         ] }, t.id);
       }) })
-    ] }) }) : filteredLog.length === 0 ? /* @__PURE__ */ jsx(EmptyState, { icon: History, title: "No handover / takeover events yet", subtitle: "Events appear here as devices are taken over, handed over, or returned." }) : /* @__PURE__ */ jsx("div", { className: "overflow-x-auto rounded-lg border border-slate-200 bg-white", children: /* @__PURE__ */ jsxs("table", { className: "w-full min-w-[720px] text-sm", children: [
+    ] }) : filteredLog.length === 0 ? /* @__PURE__ */ jsx(EmptyState, { icon: History, title: allLogEntries.length > 0 ? "No events match your search" : "No handover / takeover events yet", subtitle: allLogEntries.length > 0 ? "Try fewer words or clear the search." : "Events appear here as devices are taken over, handed over, or returned." }) : /* @__PURE__ */ jsx("div", { className: "overflow-x-auto rounded-lg border border-slate-200 bg-white", children: /* @__PURE__ */ jsxs("table", { className: "w-full min-w-[720px] text-sm", children: [
       /* @__PURE__ */ jsx("thead", { className: "bg-slate-50 text-left text-xs uppercase text-slate-400", children: /* @__PURE__ */ jsxs("tr", { children: [
         /* @__PURE__ */ jsx("th", { className: "py-2.5 pl-4", children: "Date" }),
         /* @__PURE__ */ jsx("th", { children: "Device" }),
@@ -1459,8 +1846,11 @@ function TabletsTab({ data, update }) {
         const meta = custodyMeta(e.type);
         const Icon = meta.icon;
         return /* @__PURE__ */ jsxs("tr", { className: "border-t border-slate-100", children: [
-          /* @__PURE__ */ jsx("td", { className: "py-2.5 pl-4 text-slate-500 whitespace-nowrap", children: fmtDate(e.date) }),
-          /* @__PURE__ */ jsx("td", { className: "font-medium text-slate-700 whitespace-nowrap", children: e.tablet.serialNumber }),
+          /* @__PURE__ */ jsxs("td", { className: "py-2.5 pl-4 text-slate-500 whitespace-nowrap", children: [
+            fmtDate(e.date),
+            e.ts && /* @__PURE__ */ jsx("p", { className: "text-[11px] text-slate-400", children: fmtTime(e.ts) })
+          ] }),
+          /* @__PURE__ */ jsx("td", { className: "font-medium text-slate-700 whitespace-nowrap", children: /* @__PURE__ */ jsx(Highlight, { text: e.tablet.serialNumber, query: search }) }),
           /* @__PURE__ */ jsx("td", { children: /* @__PURE__ */ jsxs("span", { className: "inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap", style: { color: meta.color }, children: [
             /* @__PURE__ */ jsx(Icon, { size: 14 }),
             " ",
@@ -1515,6 +1905,18 @@ function TabletsTab({ data, update }) {
         onClose: () => setShowReplacementModal(false)
       }
     ),
+    confirmDeleteComment && /* @__PURE__ */ jsx(
+      ConfirmDialog,
+      {
+        title: "Delete comment",
+        message: "Delete this comment? This cannot be undone.",
+        onCancel: () => setConfirmDeleteComment(null),
+        onConfirm: () => {
+          deleteCommentFromDevice(confirmDeleteComment.tabletId, confirmDeleteComment.commentId);
+          setConfirmDeleteComment(null);
+        }
+      }
+    ),
     confirmDeleteId && /* @__PURE__ */ jsx(
       ConfirmDialog,
       {
@@ -1526,6 +1928,110 @@ function TabletsTab({ data, update }) {
         }
       }
     )
+  ] });
+}
+var tagLabel = (tg) => tg.startsWith("@") ? tg : `#${tg}`;
+function TagChip({ tag, onClick, onRemove }) {
+  return /* @__PURE__ */ jsxs("span", { className: "inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700", children: [
+    onClick ? /* @__PURE__ */ jsx("button", { type: "button", onClick, title: "Show all devices with this tag", className: "hover:underline", children: tagLabel(tag) }) : tagLabel(tag),
+    onRemove && /* @__PURE__ */ jsx("button", { type: "button", onClick: onRemove, title: "Remove tag", className: "text-blue-400 hover:text-blue-700", children: /* @__PURE__ */ jsx(X, { size: 11 }) })
+  ] });
+}
+function DeviceNotesPanel({ tablet, tagSuggestions, authorSuggestions, author, setAuthor, onAddTag, onRemoveTag, onAddComment, onAskDeleteComment, onTagClick }) {
+  const [text, setText] = useState("");
+  const [tags, setTags] = useState([]);
+  const [tagDraft, setTagDraft] = useState("");
+  const [deviceTagDraft, setDeviceTagDraft] = useState("");
+  const tagListId = `tag-list-${tablet.id}`;
+  const authorListId = `author-list-${tablet.id}`;
+  const comments = tablet.comments || [];
+  const deviceTags = tablet.tags || [];
+  const clean = (v) => v.trim().replace(/^#/, "");
+  const addDraftTag = () => {
+    const v = clean(tagDraft);
+    if (v) setTags((prev) => mergeTags(prev, [v]));
+    setTagDraft("");
+  };
+  const toggleQuickTag = (tg) => setTags((prev) => prev.some((x) => sameTag(x, tg)) ? prev.filter((x) => !sameTag(x, tg)) : [...prev, tg]);
+  const addDeviceTag = () => {
+    const v = clean(deviceTagDraft);
+    if (v) onAddTag(tablet.id, v);
+    setDeviceTagDraft("");
+  };
+  const post = () => {
+    if (!text.trim()) return;
+    const pending = clean(tagDraft);
+    onAddComment(tablet.id, { text, author, tags: pending ? mergeTags(tags, [pending]) : tags });
+    setText("");
+    setTags([]);
+    setTagDraft("");
+  };
+  const enterOrComma = (fn) => (e) => {
+    if (e.key === "Enter" || e.key === ",") {
+      e.preventDefault();
+      fn();
+    }
+  };
+  return /* @__PURE__ */ jsxs("div", { children: [
+    /* @__PURE__ */ jsxs("p", { className: "mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase text-slate-400", children: [
+      /* @__PURE__ */ jsx(MessageSquare, { size: 13 }),
+      " Comments & tags"
+    ] }),
+    /* @__PURE__ */ jsx("datalist", { id: tagListId, children: tagSuggestions.map((x) => /* @__PURE__ */ jsx("option", { value: x }, x)) }),
+    /* @__PURE__ */ jsx("datalist", { id: authorListId, children: authorSuggestions.map((x) => /* @__PURE__ */ jsx("option", { value: x }, x)) }),
+    /* @__PURE__ */ jsxs("div", { className: "mb-3 flex flex-wrap items-center gap-1.5", children: [
+      /* @__PURE__ */ jsx(Tag, { size: 13, className: "text-slate-400" }),
+      deviceTags.length === 0 && /* @__PURE__ */ jsx("span", { className: "text-xs text-slate-400", children: "No tags yet." }),
+      deviceTags.map((tg) => /* @__PURE__ */ jsx(TagChip, { tag: tg, onClick: () => onTagClick(tg), onRemove: () => onRemoveTag(tablet.id, tg) }, tg)),
+      /* @__PURE__ */ jsx(
+        "input",
+        {
+          list: tagListId,
+          value: deviceTagDraft,
+          onChange: (e) => setDeviceTagDraft(e.target.value),
+          onKeyDown: enterOrComma(addDeviceTag),
+          onBlur: addDeviceTag,
+          placeholder: "+ add tag",
+          className: "w-28 rounded-full border border-dashed border-slate-300 bg-white px-2 py-0.5 text-xs focus:border-slate-500 focus:outline-none"
+        }
+      )
+    ] }),
+    /* @__PURE__ */ jsxs("div", { className: "rounded-md border border-slate-200 bg-white p-2.5", children: [
+      /* @__PURE__ */ jsx(TextArea, { rows: 2, placeholder: "Write a comment... (e.g. screen cracked, sent for repair, NADRA app updated)", value: text, onChange: (e) => setText(e.target.value) }),
+      /* @__PURE__ */ jsxs("div", { className: "mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2", children: [
+        /* @__PURE__ */ jsx(TextInput, { list: authorListId, placeholder: "Your name (optional)", value: author, onChange: (e) => setAuthor(e.target.value) }),
+        /* @__PURE__ */ jsx(TextInput, { list: tagListId, placeholder: "Tag this comment - press Enter", value: tagDraft, onChange: (e) => setTagDraft(e.target.value), onKeyDown: enterOrComma(addDraftTag) })
+      ] }),
+      tags.length > 0 && /* @__PURE__ */ jsx("div", { className: "mt-2 flex flex-wrap gap-1.5", children: tags.map((tg) => /* @__PURE__ */ jsx(TagChip, { tag: tg, onRemove: () => setTags((prev) => prev.filter((x) => !sameTag(x, tg))) }, tg)) }),
+      /* @__PURE__ */ jsxs("div", { className: "mt-2 flex flex-wrap items-center justify-between gap-2", children: [
+        /* @__PURE__ */ jsxs("div", { className: "flex flex-wrap items-center gap-1", children: [
+          /* @__PURE__ */ jsx("span", { className: "text-[11px] text-slate-400", children: "Quick tags:" }),
+          tagSuggestions.slice(0, 6).map((tg) => /* @__PURE__ */ jsx(
+            "button",
+            {
+              type: "button",
+              onClick: () => toggleQuickTag(tg),
+              className: cx("rounded-full border px-2 py-0.5 text-[11px]", tags.some((x) => sameTag(x, tg)) ? "border-blue-300 bg-blue-50 text-blue-700" : "border-slate-200 text-slate-500 hover:bg-slate-50"),
+              children: tagLabel(tg)
+            },
+            tg
+          ))
+        ] }),
+        /* @__PURE__ */ jsx(Btn, { variant: "primary", className: "px-3 py-1.5 text-xs", disabled: !text.trim(), onClick: post, children: "Post comment" })
+      ] })
+    ] }),
+    /* @__PURE__ */ jsx("div", { className: "mt-3 flex flex-col gap-2", children: comments.length === 0 ? /* @__PURE__ */ jsx("p", { className: "text-xs text-slate-400", children: "No comments yet." }) : comments.map((c) => /* @__PURE__ */ jsxs("div", { className: "rounded-md border border-slate-200 bg-white p-2.5 text-xs", children: [
+      /* @__PURE__ */ jsxs("div", { className: "flex items-start justify-between gap-2", children: [
+        /* @__PURE__ */ jsxs("p", { className: "text-slate-500", children: [
+          /* @__PURE__ */ jsx("span", { className: "font-medium text-slate-700", children: c.author || "Unknown" }),
+          " - ",
+          fmtDateTime(c.ts)
+        ] }),
+        /* @__PURE__ */ jsx("button", { type: "button", title: "Delete comment", onClick: () => onAskDeleteComment(tablet.id, c.id), className: "rounded p-0.5 text-slate-300 hover:bg-red-50 hover:text-red-600", children: /* @__PURE__ */ jsx(Trash2, { size: 12 }) })
+      ] }),
+      /* @__PURE__ */ jsx("p", { className: "mt-1 whitespace-pre-wrap text-slate-700", children: c.text }),
+      (c.tags || []).length > 0 && /* @__PURE__ */ jsx("div", { className: "mt-1.5 flex flex-wrap gap-1.5", children: c.tags.map((tg) => /* @__PURE__ */ jsx(TagChip, { tag: tg, onClick: () => onTagClick(tg) }, tg)) })
+    ] }, c.id)) })
   ] });
 }
 function TabletFormModal({ tablet, hospitals, staff, onSave, onClose }) {
@@ -1541,6 +2047,7 @@ function TabletFormModal({ tablet, hospitals, staff, onSave, onClose }) {
     remarks: "",
     history: []
   });
+  const [tagsText, setTagsText] = useState((tablet && tablet.tags || []).join(", "));
   const eligibleStaff = staff.filter((s) => s.hospitalId === form.currentHospitalId);
   const isAssigned = form.status === "Assigned";
   return /* @__PURE__ */ jsxs(Modal, { title: tablet ? "Edit device" : "Add device manually", onClose, children: [
@@ -1562,12 +2069,13 @@ function TabletFormModal({ tablet, hospitals, staff, onSave, onClose }) {
         /* @__PURE__ */ jsx("input", { type: "checkbox", checked: form.nadraInstalled, onChange: (e) => setForm((f) => ({ ...f, nadraInstalled: e.target.checked })) }),
         "NADRA app installed"
       ] }),
+      /* @__PURE__ */ jsx(Field, { label: "Tags (optional, comma separated)", className: "col-span-2", children: /* @__PURE__ */ jsx(TextInput, { value: tagsText, onChange: (e) => setTagsText(e.target.value), placeholder: "e.g. new batch, needs NADRA app, Dr Soofan" }) }),
       /* @__PURE__ */ jsx(Field, { label: "Remarks", className: "col-span-2", children: /* @__PURE__ */ jsx(TextArea, { rows: 2, value: form.remarks, onChange: (e) => setForm((f) => ({ ...f, remarks: e.target.value })) }) })
     ] }),
     /* @__PURE__ */ jsx("p", { className: "mt-3 text-xs text-slate-400", children: `This form edits the device's current details directly without logging a custody event. For a proper chain-of-custody record, use "Handover" / "Takeover" instead.` }),
     /* @__PURE__ */ jsxs("div", { className: "mt-3 flex justify-end gap-2", children: [
       /* @__PURE__ */ jsx(Btn, { onClick: onClose, children: "Cancel" }),
-      /* @__PURE__ */ jsx(Btn, { variant: "primary", disabled: !form.serialNumber || isAssigned && !form.assignedStaffId, onClick: () => onSave(form), children: "Save device" })
+      /* @__PURE__ */ jsx(Btn, { variant: "primary", disabled: !form.serialNumber.trim() || isAssigned && !form.assignedStaffId, onClick: () => onSave({ ...form, serialNumber: form.serialNumber.trim(), tags: parseTagsText(tagsText) }), children: "Save device" })
     ] })
   ] });
 }
@@ -1883,9 +2391,7 @@ function HandoverLetterModal({ tablets, hospitals, staff, handoverOfficers = [],
   const [kitRows, setKitRows] = useState([]);
   const [issuingWarehouseId, setIssuingWarehouseId] = useState(hospitals[0]?.id || "");
   const availableTablets = tablets.filter((t) => t.status === "In Stock");
-  const filteredAvailableTablets = availableTablets.filter(
-    (t) => !deviceSearch || [t.serialNumber, t.model].join(" ").toLowerCase().includes(deviceSearch.toLowerCase())
-  );
+  const filteredAvailableTablets = availableTablets.filter((t) => matchesQuery(deviceHaystack(t, hospitals, staff), deviceSearch));
   const eligibleStaff = staff.filter((s) => s.hospitalId === hospitalId);
   const hospital = hospitals.find((h) => h.id === hospitalId);
   const isOfficerManual = handingOverOfficerId === "__manual__";
@@ -2022,7 +2528,7 @@ function HandoverLetterModal({ tablets, hospitals, staff, handoverOfficers = [],
         availableTablets.length === 0 ? /* @__PURE__ */ jsx("p", { className: "rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-700", children: 'No devices with status "In Stock". Use "Takeover device" first to bring devices into a warehouse.' }) : /* @__PURE__ */ jsxs(Fragment2, { children: [
           /* @__PURE__ */ jsxs("div", { className: "relative mb-2", children: [
             /* @__PURE__ */ jsx(Search, { size: 14, className: "absolute left-2.5 top-2.5 text-slate-400" }),
-            /* @__PURE__ */ jsx(TextInput, { placeholder: "Search by serial number...", value: deviceSearch, onChange: (e) => setDeviceSearch(e.target.value), className: "pl-8" })
+            /* @__PURE__ */ jsx(TextInput, { placeholder: "Search by IMEI, hospital, tag, comment...", value: deviceSearch, onChange: (e) => setDeviceSearch(e.target.value), className: "pl-8" })
           ] }),
           filteredAvailableTablets.length === 0 ? /* @__PURE__ */ jsxs("p", { className: "rounded-md bg-slate-50 px-3 py-2 text-xs text-slate-400", children: [
             'No devices match "',
@@ -2362,9 +2868,7 @@ function ReplacementLetterModal({ tablets, hospitals, staff, handoverOfficers = 
   const [rows, setRows] = useState([]);
   const [deviceSearch, setDeviceSearch] = useState("");
   const assignedAtHospital = tablets.filter((t) => t.status === "Assigned" && t.currentHospitalId === hospitalId);
-  const filteredAssignedAtHospital = assignedAtHospital.filter(
-    (t) => !deviceSearch || [t.serialNumber, t.model].join(" ").toLowerCase().includes(deviceSearch.toLowerCase())
-  );
+  const filteredAssignedAtHospital = assignedAtHospital.filter((t) => matchesQuery(deviceHaystack(t, hospitals, staff), deviceSearch));
   const availableTablets = tablets.filter((t) => t.status === "In Stock");
   const eligibleStaff = staff.filter((s) => s.hospitalId === hospitalId);
   const hospital = hospitals.find((h) => h.id === hospitalId);
@@ -2462,7 +2966,7 @@ function ReplacementLetterModal({ tablets, hospitals, staff, handoverOfficers = 
         !hospitalId ? /* @__PURE__ */ jsx("p", { className: "text-xs text-slate-400", children: "Select a hospital first." }) : assignedAtHospital.length === 0 ? /* @__PURE__ */ jsx("p", { className: "rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-700", children: "No devices are currently Assigned at this hospital." }) : /* @__PURE__ */ jsxs(Fragment2, { children: [
           /* @__PURE__ */ jsxs("div", { className: "relative mb-2", children: [
             /* @__PURE__ */ jsx(Search, { size: 14, className: "absolute left-2.5 top-2.5 text-slate-400" }),
-            /* @__PURE__ */ jsx(TextInput, { placeholder: "Search by serial number...", value: deviceSearch, onChange: (e) => setDeviceSearch(e.target.value), className: "pl-8" })
+            /* @__PURE__ */ jsx(TextInput, { placeholder: "Search by IMEI, hospital, tag, comment...", value: deviceSearch, onChange: (e) => setDeviceSearch(e.target.value), className: "pl-8" })
           ] }),
           filteredAssignedAtHospital.length === 0 ? /* @__PURE__ */ jsxs("p", { className: "rounded-md bg-slate-50 px-3 py-2 text-xs text-slate-400", children: [
             'No devices match "',
