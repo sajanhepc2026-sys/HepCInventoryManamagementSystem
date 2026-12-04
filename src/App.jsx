@@ -94,6 +94,19 @@ const DEFAULT_DATA = {
   tablets: [],
   barcodeRolls: [],
   staff: [],
+  warehouseTypes: [...WAREHOUSE_TYPES],
+  staffFields: [
+    { id: "sf-name", key: "name", label: "Full name", type: "text", required: true, showInTable: true, locked: true },
+    { id: "sf-phone", key: "phone", label: "Phone number", type: "phone", required: false, showInTable: true },
+    { id: "sf-designation", key: "designation", label: "Designation", type: "select", source: "designations", required: true, showInTable: true },
+    { id: "sf-department", key: "department", label: "Department", type: "select", source: "departments", required: false, showInTable: true },
+    { id: "sf-hospital", key: "hospitalId", label: "Hospital", type: "select", source: "hospitals", required: true, showInTable: true, locked: true },
+  ],
+  hospitalFields: [
+    { id: "hf-name", key: "name", label: "Name", type: "text", required: true, showInTable: true, locked: true },
+    { id: "hf-type", key: "type", label: "Type", type: "select", source: "warehouseTypes", required: true, showInTable: true, locked: true },
+    { id: "hf-location", key: "location", label: "Location / city", type: "text", required: false, showInTable: true },
+  ],
 };
 
 const uid = (p = "id") =>
@@ -1115,6 +1128,139 @@ function TransactionsTab({ data }) {
 }
 
 /* ---------------------------------------------------------------------- */
+/* Configurable fields (staff + hospital forms)                            */
+/* ---------------------------------------------------------------------- */
+
+const FIELD_TYPES = [
+  { id: "text", label: "Text" }, { id: "phone", label: "Phone number" }, { id: "number", label: "Number" },
+  { id: "date", label: "Date" }, { id: "textarea", label: "Long text" }, { id: "select", label: "Dropdown list" },
+];
+const OPTION_SOURCES = {
+  designations: "Designations list", departments: "Departments list", hospitals: "Hospitals & warehouses",
+  warehouseTypes: "Hospital / warehouse types", custom: "Custom list (type your own options)",
+};
+
+function fieldOptions(field, data) {
+  if (field.source === "hospitals") return data.hospitals.map((h) => ({ value: h.id, label: h.name }));
+  if (field.source === "custom") return (field.options || []).map((o) => ({ value: o, label: o }));
+  return (data[field.source] || []).map((o) => ({ value: o, label: o }));
+}
+function fieldDisplay(field, record, data) {
+  const v = record[field.key];
+  if (v === undefined || v === null || v === "") return "-";
+  if (field.type === "select" && field.source === "hospitals") return data.hospitals.find((h) => h.id === v)?.name || "-";
+  return String(v);
+}
+function initialRecord(fields, data, base) {
+  const rec = { ...base };
+  fields.forEach((f) => {
+    if (rec[f.key] === undefined) rec[f.key] = f.type === "select" && f.required ? (fieldOptions(f, data)[0]?.value ?? "") : "";
+  });
+  return rec;
+}
+const missingRequired = (fields, form) => fields.some((f) => f.required && String(form[f.key] ?? "").trim() === "");
+
+function DynamicFields({ fields, form, setForm, data }) {
+  return (
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      {fields.map((f) => {
+        const val = form[f.key] ?? "";
+        const on = (e) => setForm((prev) => ({ ...prev, [f.key]: e.target.value }));
+        return (
+          <Field key={f.id} label={f.label} required={f.required} className={f.type === "textarea" ? "sm:col-span-2" : ""}>
+            {f.type === "select" ? (
+              <Select value={val} onChange={on}>
+                <option value="">Select...</option>
+                {fieldOptions(f, data).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </Select>
+            ) : f.type === "textarea" ? (
+              <TextArea rows={2} value={val} onChange={on} />
+            ) : (
+              <TextInput
+                type={f.type === "phone" ? "tel" : f.type === "number" ? "number" : f.type === "date" ? "date" : "text"}
+                inputMode={f.type === "phone" ? "tel" : undefined}
+                placeholder={f.type === "phone" ? "03XX-XXXXXXX" : ""}
+                value={val} onChange={on}
+              />
+            )}
+          </Field>
+        );
+      })}
+    </div>
+  );
+}
+
+function FieldBuilder({ title, description, fields, onChange, sources }) {
+  const [confirmId, setConfirmId] = useState(null);
+  const set = (id, patch) => onChange(fields.map((f) => (f.id === id ? { ...f, ...patch } : f)));
+  const move = (i, d) => {
+    const j = i + d;
+    if (j < 0 || j >= fields.length) return;
+    const a = [...fields]; [a[i], a[j]] = [a[j], a[i]]; onChange(a);
+  };
+  const add = () => onChange([...fields, { id: uid("fld"), key: `cf_${Date.now().toString(36)}`, label: "New field", type: "text", required: false, showInTable: false }]);
+  return (
+    <div className="rounded-lg border border-slate-200 bg-white p-4">
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h4 className="text-sm font-semibold text-slate-800">{title} <span className="font-normal text-slate-400">({fields.length})</span></h4>
+          <p className="text-xs text-slate-400">{description}</p>
+        </div>
+        <Btn type="button" variant="primary" onClick={add}><Plus size={15} /> Add field</Btn>
+      </div>
+      <div className="flex flex-col gap-2">
+        {fields.map((f, i) => (
+          <div key={f.id} className="rounded-md border border-slate-200 bg-slate-50 p-3">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[2fr_1fr]">
+              <Field label="Field label"><TextInput value={f.label} onChange={(e) => set(f.id, { label: e.target.value })} /></Field>
+              <Field label="Field type">
+                <Select value={f.type} disabled={f.locked && f.type === "select"} onChange={(e) => set(f.id, { type: e.target.value, source: e.target.value === "select" ? (f.source || sources[0]) : undefined })}>
+                  {FIELD_TYPES.filter((ft) => !f.locked || ft.id === f.type).map((ft) => <option key={ft.id} value={ft.id}>{ft.label}</option>)}
+                </Select>
+              </Field>
+            </div>
+            {f.type === "select" && !f.locked && (
+              <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <Field label="Dropdown options come from">
+                  <Select value={f.source || sources[0]} onChange={(e) => set(f.id, { source: e.target.value })}>
+                    {sources.map((s) => <option key={s} value={s}>{OPTION_SOURCES[s]}</option>)}
+                  </Select>
+                </Field>
+                {f.source === "custom" && (
+                  <Field label="Options (comma separated)">
+                    <TextInput value={(f.options || []).join(", ")} onChange={(e) => set(f.id, { options: e.target.value.split(",").map((x) => x.trim()).filter(Boolean) })} />
+                  </Field>
+                )}
+              </div>
+            )}
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-4 text-sm text-slate-700">
+                <label className="flex items-center gap-1.5"><input type="checkbox" className="h-4 w-4" checked={!!f.required} disabled={f.locked} onChange={(e) => set(f.id, { required: e.target.checked })} /> Required</label>
+                <label className="flex items-center gap-1.5"><input type="checkbox" className="h-4 w-4" checked={!!f.showInTable} onChange={(e) => set(f.id, { showInTable: e.target.checked })} /> Show in list</label>
+                {f.locked && <span className="text-[11px] text-slate-400">Core field - can be renamed but not removed</span>}
+              </div>
+              <div className="flex gap-1">
+                <button type="button" disabled={i === 0} onClick={() => move(i, -1)} className="rounded p-1.5 text-slate-500 hover:bg-slate-200 disabled:opacity-30" aria-label="Move up"><ChevronDown size={15} className="rotate-180" /></button>
+                <button type="button" disabled={i === fields.length - 1} onClick={() => move(i, 1)} className="rounded p-1.5 text-slate-500 hover:bg-slate-200 disabled:opacity-30" aria-label="Move down"><ChevronDown size={15} /></button>
+                <button type="button" disabled={f.locked} onClick={() => setConfirmId(f.id)} className="rounded p-1.5 text-slate-400 hover:bg-red-100 hover:text-red-600 disabled:opacity-30" aria-label="Delete field"><Trash2 size={15} /></button>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+      {confirmId && (
+        <ConfirmDialog
+          message="Remove this field from the form? Values already saved stay in the database but will no longer be shown."
+          confirmLabel="Remove field"
+          onCancel={() => setConfirmId(null)}
+          onConfirm={() => { onChange(fields.filter((f) => f.id !== confirmId)); setConfirmId(null); }}
+        />
+      )}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------------- */
 /* Warehouses / Hospitals Tab                                              */
 /* ---------------------------------------------------------------------- */
 
@@ -1122,6 +1268,10 @@ function WarehousesTab({ data, update }) {
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const fields = data.hospitalFields || [];
+  const types = data.warehouseTypes || [];
+  const typeTones = ["blue", "amber", "green", "slate", "red"];
+  const extraFields = fields.filter((f) => f.key !== "name" && f.key !== "type");
 
   function save(w) {
     update((prev) => {
@@ -1137,7 +1287,7 @@ function WarehousesTab({ data, update }) {
 
   return (
     <div>
-      <Toolbar title="Hospitals & warehouses" subtitle="Configure the warehouse hierarchy - Central, Regional, and Hospital level.">
+      <Toolbar title="Hospitals & warehouses" subtitle="Configure locations. Form fields and location types can be changed from Admin Settings.">
         <Btn variant="primary" onClick={() => { setEditing(null); setShowForm(true); }}><Plus size={15} /> Add location</Btn>
       </Toolbar>
 
@@ -1145,23 +1295,30 @@ function WarehousesTab({ data, update }) {
         <EmptyState icon={Building2} title="No warehouses or hospitals configured" />
       ) : (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {data.hospitals.map((w) => (
-            <div key={w.id} className="rounded-lg border border-slate-200 bg-white p-4">
-              <div className="mb-2 flex items-start justify-between">
-                <Badge tone={w.type === "Central Warehouse" ? "blue" : w.type === "Regional Warehouse" ? "amber" : "green"}>{w.type}</Badge>
-                <div className="flex gap-1">
-                  <button title="Edit" className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700" onClick={() => { setEditing(w); setShowForm(true); }}><Pencil size={13} /></button>
-                  <button title="Delete" className="rounded p-1 text-slate-400 hover:bg-red-100 hover:text-red-600" onClick={() => setConfirmDeleteId(w.id)}><Trash2 size={13} /></button>
+          {data.hospitals.map((w) => {
+            const ti = types.indexOf(w.type);
+            return (
+              <div key={w.id} className="rounded-lg border border-slate-200 bg-white p-4">
+                <div className="mb-2 flex items-start justify-between">
+                  <Badge tone={typeTones[(ti < 0 ? 3 : ti) % typeTones.length]}>{w.type || "-"}</Badge>
+                  <div className="flex gap-1">
+                    <button title="Edit" className="rounded p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700" onClick={() => { setEditing(w); setShowForm(true); }}><Pencil size={14} /></button>
+                    <button title="Delete" className="rounded p-1.5 text-slate-400 hover:bg-red-100 hover:text-red-600" onClick={() => setConfirmDeleteId(w.id)}><Trash2 size={14} /></button>
+                  </div>
                 </div>
+                <p className="font-medium text-slate-800">{w.name}</p>
+                <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-xs">
+                  {extraFields.filter((f) => w[f.key]).map((f) => (
+                    <Fragment key={f.id}><dt className="text-slate-400">{f.label}</dt><dd className="text-slate-600">{fieldDisplay(f, w, data)}</dd></Fragment>
+                  ))}
+                </dl>
               </div>
-              <p className="font-medium text-slate-800">{w.name}</p>
-              <p className="text-xs text-slate-400">{w.location}</p>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
-      {showForm && <WarehouseFormModal warehouse={editing} onSave={save} onClose={() => { setShowForm(false); setEditing(null); }} />}
+      {showForm && <WarehouseFormModal warehouse={editing} data={data} onSave={save} onClose={() => { setShowForm(false); setEditing(null); }} />}
       {confirmDeleteId && (
         <ConfirmDialog
           message="Delete this warehouse / hospital? This cannot be undone."
@@ -1173,22 +1330,15 @@ function WarehousesTab({ data, update }) {
   );
 }
 
-function WarehouseFormModal({ warehouse, onSave, onClose }) {
-  const [form, setForm] = useState(warehouse || { id: uid("wh"), name: "", type: WAREHOUSE_TYPES[0], location: "" });
+function WarehouseFormModal({ warehouse, data, onSave, onClose }) {
+  const fields = data.hospitalFields || [];
+  const [form, setForm] = useState(() => initialRecord(fields, data, warehouse || { id: uid("wh") }));
   return (
     <Modal title={warehouse ? "Edit location" : "Add warehouse / hospital"} onClose={onClose}>
-      <div className="flex flex-col gap-3">
-        <Field label="Name" required><TextInput value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="e.g. DHQ Hospital Multan" /></Field>
-        <Field label="Type" required>
-          <Select value={form.type} onChange={(e) => setForm((f) => ({ ...f, type: e.target.value }))}>
-            {WAREHOUSE_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
-          </Select>
-        </Field>
-        <Field label="Location / city"><TextInput value={form.location} onChange={(e) => setForm((f) => ({ ...f, location: e.target.value }))} /></Field>
-      </div>
+      <DynamicFields fields={fields} form={form} setForm={setForm} data={data} />
       <div className="mt-5 flex justify-end gap-2">
         <Btn onClick={onClose}>Cancel</Btn>
-        <Btn variant="primary" disabled={!form.name} onClick={() => onSave(form)}>Save</Btn>
+        <Btn variant="primary" disabled={missingRequired(fields, form)} onClick={() => onSave(form)}>Save</Btn>
       </div>
     </Modal>
   );
@@ -2184,7 +2334,7 @@ function TabletFormModal({ tablet, hospitals, staff, onSave, onClose }) {
             ) : (
               <Select value={form.assignedStaffId || ""} onChange={(e) => setForm((f) => ({ ...f, assignedStaffId: e.target.value }))}>
                 <option value="" disabled>Select staff member</option>
-                {eligibleStaff.map((s) => <option key={s.id} value={s.id}>{s.name} - {s.designation}</option>)}
+                {eligibleStaff.map((s) => <option key={s.id} value={s.id}>{s.name}{s.designation ? ` - ${s.designation}` : ""}</option>)}
               </Select>
             )}
           </Field>
@@ -2318,7 +2468,7 @@ function HandoverModal({ tablet, hospitals, staff, onSave, onClose }) {
             <p className="text-xs text-amber-600">No staff registered at this hospital yet. Add staff first.</p>
           ) : (
             <Select value={staffId} onChange={(e) => setStaffId(e.target.value)}>
-              {eligibleStaff.map((s) => <option key={s.id} value={s.id}>{s.name} - {s.designation}</option>)}
+              {eligibleStaff.map((s) => <option key={s.id} value={s.id}>{s.name}{s.designation ? ` - ${s.designation}` : ""}</option>)}
             </Select>
           )}
         </Field>
@@ -2673,7 +2823,7 @@ function HandoverLetterModal({ tablets, hospitals, staff, handoverOfficers = [],
             <Field label="Person" required>
               <Select value={takenOverStaffId} onChange={(e) => setTakenOverStaffId(e.target.value)}>
                 <option value="">Select hospital staff...</option>
-                {eligibleStaff.map((s) => <option key={s.id} value={s.id}>{s.name} - {s.designation}</option>)}
+                {eligibleStaff.map((s) => <option key={s.id} value={s.id}>{s.name}{s.designation ? ` - ${s.designation}` : ""}</option>)}
                 <option value="__manual__">Enter manually...</option>
               </Select>
             </Field>
@@ -3105,7 +3255,7 @@ function ReplacementLetterModal({ tablets, hospitals, staff, handoverOfficers = 
             <Field label="Person" required>
               <Select value={takenOverStaffId} onChange={(e) => setTakenOverStaffId(e.target.value)}>
                 <option value="">Select hospital staff...</option>
-                {eligibleStaff.map((s) => <option key={s.id} value={s.id}>{s.name} - {s.designation}</option>)}
+                {eligibleStaff.map((s) => <option key={s.id} value={s.id}>{s.name}{s.designation ? ` - ${s.designation}` : ""}</option>)}
                 <option value="__manual__">Enter manually...</option>
               </Select>
             </Field>
@@ -3307,8 +3457,9 @@ function StaffTab({ data, update }) {
   const [editing, setEditing] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
 
-  const hospitalName = (id) => data.hospitals.find((h) => h.id === id)?.name || "-";
-  const filtered = data.staff.filter((s) => !search || [s.name, s.employeeId, s.designation].join(" ").toLowerCase().includes(search.toLowerCase()));
+  const fields = data.staffFields || [];
+  const cols = fields.filter((f) => f.showInTable);
+  const filtered = data.staff.filter((s) => !search.trim() || matchesQuery(fields.map((f) => fieldDisplay(f, s, data)).join(" ").toLowerCase(), search));
 
   function save(s) {
     update((prev) => {
@@ -3322,42 +3473,64 @@ function StaffTab({ data, update }) {
     update((prev) => ({ ...prev, staff: prev.staff.filter((x) => x.id !== id) }));
   }
 
+  const actions = (s) => (
+    <div className="flex justify-end gap-1">
+      <button title="Edit" className="rounded p-2 text-slate-400 hover:bg-slate-200 hover:text-slate-700" onClick={() => { setEditing(s); setShowForm(true); }}><Pencil size={15} /></button>
+      <button title="Delete" className="rounded p-2 text-slate-400 hover:bg-red-100 hover:text-red-600" onClick={() => setConfirmDeleteId(s.id)}><Trash2 size={15} /></button>
+    </div>
+  );
+
   return (
     <div>
-      <Toolbar title="Hospital staff" subtitle="Directory of staff eligible for tablet and asset assignment." search={search} setSearch={setSearch}>
+      <Toolbar title="Hospital staff" subtitle="Directory of staff eligible for tablet and asset assignment. Form fields are configurable in Admin Settings." search={search} setSearch={setSearch}>
         <Btn variant="primary" onClick={() => { setEditing(null); setShowForm(true); }}><Plus size={15} /> Add staff</Btn>
       </Toolbar>
 
       {data.staff.length === 0 ? (
         <EmptyState icon={Users} title="No staff registered yet" />
+      ) : filtered.length === 0 ? (
+        <EmptyState icon={Search} title="No staff match your search" />
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-          <table className="w-full min-w-[720px] text-sm">
-            <thead className="bg-slate-50 text-left text-xs uppercase text-slate-400">
-              <tr><th className="py-2.5 pl-4">Employee ID</th><th>Name</th><th>Designation</th><th>Department</th><th>Hospital</th><th className="text-right pr-4">Actions</th></tr>
-            </thead>
-            <tbody>
-              {filtered.map((s) => (
-                <tr key={s.id} className="border-t border-slate-100 hover:bg-slate-50">
-                  <td className="py-2.5 pl-4 text-slate-500">{s.employeeId}</td>
-                  <td className="font-medium text-slate-700">{s.name}<p className="text-xs font-normal text-slate-400">{s.cnic}</p></td>
-                  <td className="text-slate-600">{s.designation}</td>
-                  <td className="text-slate-600">{s.department}</td>
-                  <td className="text-slate-600">{hospitalName(s.hospitalId)}</td>
-                  <td className="pr-4">
-                    <div className="flex justify-end gap-1">
-                      <button title="Edit" className="rounded p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700" onClick={() => { setEditing(s); setShowForm(true); }}><Pencil size={14} /></button>
-                      <button title="Delete" className="rounded p-1.5 text-slate-400 hover:bg-red-100 hover:text-red-600" onClick={() => setConfirmDeleteId(s.id)}><Trash2 size={14} /></button>
-                    </div>
-                  </td>
+        <>
+          <div className="hidden md:block overflow-x-auto rounded-lg border border-slate-200 bg-white">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-50 text-left text-xs uppercase text-slate-400">
+                <tr>
+                  {cols.map((f, i) => <th key={f.id} className={cx("py-2.5", i === 0 && "pl-4")}>{f.label}</th>)}
+                  <th className="text-right pr-4">Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {filtered.map((s) => (
+                  <tr key={s.id} className="border-t border-slate-100 hover:bg-slate-50">
+                    {cols.map((f, i) => (
+                      <td key={f.id} className={cx("py-2.5", i === 0 ? "pl-4 font-medium text-slate-700" : "text-slate-600")}>{fieldDisplay(f, s, data)}</td>
+                    ))}
+                    <td className="pr-4">{actions(s)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex flex-col gap-3 md:hidden">
+            {filtered.map((s) => (
+              <div key={s.id} className="rounded-lg border border-slate-200 bg-white p-3">
+                <div className="flex items-start justify-between gap-2">
+                  <p className="font-medium text-slate-800">{cols[0] ? fieldDisplay(cols[0], s, data) : s.name}</p>
+                  {actions(s)}
+                </div>
+                <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
+                  {cols.slice(1).map((f) => (
+                    <Fragment key={f.id}><dt className="text-slate-400">{f.label}</dt><dd className="break-words text-slate-700">{fieldDisplay(f, s, data)}</dd></Fragment>
+                  ))}
+                </dl>
+              </div>
+            ))}
+          </div>
+        </>
       )}
 
-      {showForm && <StaffFormModal staff={editing} hospitals={data.hospitals} designations={data.designations} departments={data.departments} onSave={save} onClose={() => { setShowForm(false); setEditing(null); }} />}
+      {showForm && <StaffFormModal staff={editing} data={data} onSave={save} onClose={() => { setShowForm(false); setEditing(null); }} />}
       {confirmDeleteId && (
         <ConfirmDialog
           message="Delete this staff member? This cannot be undone."
@@ -3369,38 +3542,15 @@ function StaffTab({ data, update }) {
   );
 }
 
-function StaffFormModal({ staff, hospitals, designations, departments, onSave, onClose }) {
-  const [form, setForm] = useState(staff || {
-    id: uid("staff"), employeeId: "", name: "", cnic: "", designation: designations[0] || "",
-    department: departments[0] || "", hospitalId: hospitals[0]?.id || "",
-  });
-  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
-
+function StaffFormModal({ staff, data, onSave, onClose }) {
+  const fields = data.staffFields || [];
+  const [form, setForm] = useState(() => initialRecord(fields, data, staff || { id: uid("staff") }));
   return (
     <Modal title={staff ? "Edit staff member" : "Add staff member"} onClose={onClose}>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <Field label="Employee ID" required><TextInput value={form.employeeId} onChange={set("employeeId")} /></Field>
-        <Field label="Full name" required><TextInput value={form.name} onChange={set("name")} /></Field>
-        <Field label="CNIC"><TextInput value={form.cnic} onChange={set("cnic")} placeholder="XXXXX-XXXXXXX-X" /></Field>
-        <Field label="Hospital" required>
-          <Select value={form.hospitalId} onChange={set("hospitalId")}>
-            {hospitals.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
-          </Select>
-        </Field>
-        <Field label="Designation" required>
-          <Select value={form.designation} onChange={set("designation")}>
-            {designations.map((d) => <option key={d} value={d}>{d}</option>)}
-          </Select>
-        </Field>
-        <Field label="Department" required>
-          <Select value={form.department} onChange={set("department")}>
-            {departments.map((d) => <option key={d} value={d}>{d}</option>)}
-          </Select>
-        </Field>
-      </div>
+      <DynamicFields fields={fields} form={form} setForm={setForm} data={data} />
       <div className="mt-5 flex justify-end gap-2">
         <Btn onClick={onClose}>Cancel</Btn>
-        <Btn variant="primary" disabled={!form.name || !form.employeeId} onClick={() => onSave(form)}>Save staff member</Btn>
+        <Btn variant="primary" disabled={missingRequired(fields, form)} onClick={() => onSave(form)}>Save staff member</Btn>
       </div>
     </Modal>
   );
@@ -3417,6 +3567,9 @@ function SettingsTab({ data, update }) {
   const setDepartments = (departments) => update((prev) => ({ ...prev, departments }));
   const setSources = (sources) => update((prev) => ({ ...prev, sources }));
   const setHandoverOfficers = (handoverOfficers) => update((prev) => ({ ...prev, handoverOfficers }));
+  const setWarehouseTypes = (warehouseTypes) => update((prev) => ({ ...prev, warehouseTypes }));
+  const setStaffFields = (staffFields) => update((prev) => ({ ...prev, staffFields }));
+  const setHospitalFields = (hospitalFields) => update((prev) => ({ ...prev, hospitalFields }));
 
   return (
     <div>
@@ -3499,9 +3652,32 @@ function SettingsTab({ data, update }) {
           onEdit={(id, d) => setHandoverOfficers(data.handoverOfficers.map((o) => (o.id === id ? { ...o, ...d } : o)))}
           onDelete={(id) => setHandoverOfficers(data.handoverOfficers.filter((o) => o.id !== id))}
         />
+
+        <ConfigList
+          label="Hospital / warehouse types"
+          items={data.warehouseTypes || []}
+          onAdd={(v) => setWarehouseTypes([...(data.warehouseTypes || []), v])}
+          onEdit={(id, v) => update((prev) => ({ ...prev, warehouseTypes: prev.warehouseTypes.map((x) => (x === id ? v : x)), hospitals: prev.hospitals.map((h) => (h.type === id ? { ...h, type: v } : h)) }))}
+          onDelete={(id) => setWarehouseTypes((data.warehouseTypes || []).filter((x) => x !== id))}
+        />
+      </div>
+
+      <div className="mt-4 flex flex-col gap-4">
+        <FieldBuilder
+          title="Staff form fields"
+          description="Add, rename, reorder or remove the fields shown when adding staff (e.g. phone number). Name and Hospital are core fields."
+          fields={data.staffFields || []} onChange={setStaffFields}
+          sources={["designations", "departments", "hospitals", "warehouseTypes", "custom"]}
+        />
+        <FieldBuilder
+          title="Hospital / warehouse form fields"
+          description="Choose which details are collected for each hospital or warehouse."
+          fields={data.hospitalFields || []} onChange={setHospitalFields}
+          sources={["warehouseTypes", "designations", "departments", "custom"]}
+        />
       </div>
       <p className="mt-4 text-xs text-slate-400">
-        Warehouses and hospitals are configured from the "Hospitals & Warehouses" tab since they carry extra fields (type, location).
+        Staff designations, departments and hospital types are lists above; the form field builders decide where they appear.
       </p>
     </div>
   );
