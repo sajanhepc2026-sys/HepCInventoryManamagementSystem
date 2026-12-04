@@ -5,7 +5,7 @@ import {
   Users, Settings, Plus, Pencil, Trash2, X, Search, AlertTriangle,
   ChevronDown, ArrowUpCircle, ArrowDownCircle, RefreshCcw, CornerDownLeft,
   ShieldAlert, Ban, Loader2, Boxes, ClipboardCheck, Send, History, Inbox,
-  FileText, Printer, ArrowLeft, Download, Upload, Menu
+  FileText, Printer, ArrowLeft, Download, Upload, Menu, MessageSquare, Tag
 } from "lucide-react";
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
@@ -110,7 +110,83 @@ const fmtDate = (d) => {
   }
 };
 
+const nowISO = () => new Date().toISOString();
+
+const fmtTime = (d) => {
+  if (!d) return "";
+  try {
+    return new Date(d).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  } catch {
+    return "";
+  }
+};
+
+const fmtDateTime = (d) => (d ? `${fmtDate(d)}, ${fmtTime(d)}` : "-");
+
+const isRecent = (ts, hours = 24) => !!ts && Date.now() - new Date(ts).getTime() < hours * 3600 * 1000;
+
 const cx = (...a) => a.filter(Boolean).join(" ");
+
+/* ---- Device search helpers: multi-word search across many fields ---- */
+const queryTerms = (q) => (q || "").toLowerCase().split(/\s+/).filter(Boolean);
+const escapeRegExp = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function deviceHaystack(t, hospitals = [], staff = []) {
+  const hospitalName = hospitals.find((h) => h.id === t.currentHospitalId)?.name || "";
+  const staffName = staff.find((s) => s.id === t.assignedStaffId)?.name || t.assignedStaffName || "";
+  return [
+    t.serialNumber, t.model, t.status, hospitalName, staffName, t.remarks,
+    (t.tags || []).join(" "),
+    (t.comments || []).map((c) => `${c.text} ${c.author || ""} ${(c.tags || []).join(" ")}`).join(" "),
+    Object.values(t.customFields || {}).join(" "),
+  ].join(" ").toLowerCase();
+}
+
+function matchesQuery(haystack, query) {
+  const terms = queryTerms(query);
+  return terms.every((term) => haystack.includes(term));
+}
+
+function Highlight({ text, query }) {
+  const terms = queryTerms(query);
+  if (!terms.length || !text) return <>{text}</>;
+  const re = new RegExp(`(${terms.map(escapeRegExp).join("|")})`, "ig");
+  return (
+    <>
+      {String(text).split(re).map((part, i) =>
+        i % 2 === 1
+          ? <mark key={i} className="rounded bg-amber-200 px-0.5 text-slate-900">{part}</mark>
+          : <Fragment key={i}>{part}</Fragment>
+      )}
+    </>
+  );
+}
+
+
+const isDigitQuery = (q) => /^\d{1,6}$/.test((q || "").trim());
+const endsWithDigits = (t, q) => String(t.serialNumber || "").trim().endsWith(q.trim());
+const statusTone = (s) => (s === "Assigned" ? "blue" : s === "In Stock" ? "green" : s === "Damaged" || s === "Lost" ? "red" : "amber");
+
+// IMEI display: last 4 digits emphasised (that is what people search by). Matching suffix is highlighted.
+function SerialText({ value, query }) {
+  const s = String(value || "");
+  const q = (query || "").trim();
+  if (isDigitQuery(q) && s.endsWith(q)) {
+    return <><span className="text-slate-400">{s.slice(0, -q.length)}</span><mark className="rounded bg-amber-200 px-0.5 font-bold text-slate-900">{q}</mark></>;
+  }
+  if (q) return <Highlight text={s} query={q} />;
+  if (s.length > 4) return <><span className="text-slate-400">{s.slice(0, -4)}</span><span className="font-bold">{s.slice(-4)}</span></>;
+  return <>{s}</>;
+}
+
+const TAG_PRESETS = ["Faulty", "Needs repair", "Screen damage", "Battery issue", "Missing charger", "Verified", "Follow up"];
+const sameTag = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+const mergeTags = (existing = [], incoming = []) => {
+  const out = [...existing];
+  incoming.forEach((tg) => { if (tg && !out.some((x) => sameTag(x, tg))) out.push(tg); });
+  return out;
+};
+const parseTagsText = (str) => mergeTags([], (str || "").split(",").map((x) => x.trim().replace(/^#/, "")).filter(Boolean));
 
 /* ---------------------------------------------------------------------- */
 /* Generic UI primitives                                                   */
@@ -142,7 +218,7 @@ function Field({ label, children, required, className = "" }) {
   );
 }
 
-const inputCls = "w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20 focus:border-slate-400 bg-white";
+const inputCls = "w-full rounded-md border border-slate-300 px-3 py-2 text-base sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20 focus:border-slate-400 bg-white";
 
 function TextInput(props) {
   return <input {...props} className={cx(inputCls, props.className)} />;
@@ -355,7 +431,7 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell relative flex w-full min-w-0 flex-col overflow-hidden bg-slate-50 text-slate-900 md:flex-row">
+    <div className="app-shell relative flex w-full min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-50 text-slate-900 md:flex-row">
       {/* Mobile top bar */}
       <div className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3 md:hidden">
         <div className="flex items-center gap-2">
@@ -1150,7 +1226,27 @@ function TabletsTab({ data, update }) {
   const [importSummary, setImportSummary] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [selectedForHandover, setSelectedForHandover] = useState(new Set());
+  const [statusFilter, setStatusFilter] = useState("");
+  const [locationFilter, setLocationFilter] = useState("");
+  const [tagFilter, setTagFilter] = useState("");
+  const [nadraFilter, setNadraFilter] = useState("");
+  const [sortBy, setSortBy] = useState("newest");
+  const [notice, setNotice] = useState(null); // {text, tone}
+  const [flashId, setFlashId] = useState(null);
+  const [commentAuthor, setCommentAuthor] = useState("");
+  const [confirmDeleteComment, setConfirmDeleteComment] = useState(null); // {tabletId, commentId}
   const fileInputRef = useRef(null);
+
+  useEffect(() => {
+    if (!flashId) return;
+    const tm = setTimeout(() => setFlashId(null), 6000);
+    return () => clearTimeout(tm);
+  }, [flashId]);
+  useEffect(() => {
+    if (!notice) return;
+    const tm = setTimeout(() => setNotice(null), 9000);
+    return () => clearTimeout(tm);
+  }, [notice]);
 
   const toggleSelectForHandover = (id) => setSelectedForHandover((prev) => {
     const next = new Set(prev);
@@ -1161,12 +1257,91 @@ function TabletsTab({ data, update }) {
   const hospitalName = (id) => data.hospitals.find((h) => h.id === id)?.name || "-";
   const staffName = (id) => data.staff.find((s) => s.id === id)?.name || "-";
 
-  const filtered = data.tablets.filter((t) => !search || [t.serialNumber, t.model].join(" ").toLowerCase().includes(search.toLowerCase()));
+  const hasActiveFilters = !!(search || statusFilter || locationFilter || tagFilter || nadraFilter);
+  const resetFilters = () => { setSearch(""); setStatusFilter(""); setLocationFilter(""); setTagFilter(""); setNadraFilter(""); };
+
+  // After a device is added/updated: clear filters, show newest first, highlight it and tell the user.
+  const announceAdded = (id, serial, wasExisting = false) => {
+    resetFilters();
+    setSortBy(wasExisting ? "updated" : "newest");
+    setView("devices");
+    setFlashId(id);
+    setNotice({ tone: "ok", text: wasExisting ? `Device ${serial} updated - shown at the top of the list.` : `Device ${serial} added - shown at the top of the list with a "New" tag.` });
+  };
+
+  const statusCounts = useMemo(() => {
+    const c = {};
+    data.tablets.forEach((t) => { c[t.status] = (c[t.status] || 0) + 1; });
+    return c;
+  }, [data.tablets]);
+
+  const usedTags = useMemo(() => {
+    let all = [];
+    data.tablets.forEach((t) => { all = mergeTags(all, t.tags || []); });
+    return all.sort((a, b) => a.localeCompare(b));
+  }, [data.tablets]);
+
+  const locationOptions = useMemo(() => {
+    const counts = {};
+    data.tablets.forEach((t) => { if (t.currentHospitalId) counts[t.currentHospitalId] = (counts[t.currentHospitalId] || 0) + 1; });
+    return data.hospitals.filter((h) => counts[h.id]).map((h) => ({ id: h.id, name: h.name, count: counts[h.id] }));
+  }, [data.tablets, data.hospitals]);
+
+  const filtered = useMemo(() => {
+    let list = data.tablets.map((t, idx) => ({ t, idx }));
+    if (statusFilter) list = list.filter(({ t }) => t.status === statusFilter);
+    if (locationFilter) list = list.filter(({ t }) => t.currentHospitalId === locationFilter);
+    if (tagFilter) list = list.filter(({ t }) => (t.tags || []).some((x) => sameTag(x, tagFilter)));
+    if (nadraFilter) list = list.filter(({ t }) => (nadraFilter === "yes" ? !!t.nadraInstalled : !t.nadraInstalled));
+    const q = search.trim();
+    if (q) {
+      const byEnd = isDigitQuery(q) ? list.filter(({ t }) => endsWithDigits(t, q)) : [];
+      list = byEnd.length ? byEnd : list.filter(({ t }) => matchesQuery(deviceHaystack(t, data.hospitals, data.staff), q));
+    }
+    const created = (t) => (t.createdAt ? new Date(t.createdAt).getTime() : 0);
+    const lastActivity = (t) => {
+      const h = t.history && t.history[0];
+      const v = (h && (h.ts || h.date)) || t.createdAt;
+      return v ? new Date(v).getTime() : 0;
+    };
+    list.sort((a, b) => {
+      if (sortBy === "oldest") return (created(a.t) - created(b.t)) || (a.idx - b.idx);
+      if (sortBy === "updated") return (lastActivity(b.t) - lastActivity(a.t)) || (b.idx - a.idx);
+      if (sortBy === "serial") return String(a.t.serialNumber).localeCompare(String(b.t.serialNumber), undefined, { numeric: true });
+      return (created(b.t) - created(a.t)) || (b.idx - a.idx); // newest first
+    });
+    return list.map(({ t }) => t);
+  }, [data.tablets, data.hospitals, data.staff, search, statusFilter, locationFilter, tagFilter, nadraFilter, sortBy]);
+
+  // ---- Comments & tags on a device ----
+  const addTagToDevice = (id, tag) => update((prev) => ({
+    ...prev,
+    tablets: prev.tablets.map((t) => (t.id === id ? { ...t, tags: mergeTags(t.tags || [], [tag.trim().replace(/^#/, "")]) } : t)),
+  }));
+  const removeTagFromDevice = (id, tag) => update((prev) => ({
+    ...prev,
+    tablets: prev.tablets.map((t) => (t.id === id ? { ...t, tags: (t.tags || []).filter((x) => !sameTag(x, tag)) } : t)),
+  }));
+  const addCommentToDevice = (id, { text, author, tags }) => update((prev) => ({
+    ...prev,
+    tablets: prev.tablets.map((t) => (t.id !== id ? t : {
+      ...t,
+      tags: mergeTags(t.tags || [], tags),
+      comments: [{ id: uid("cmt"), text: text.trim(), author: (author || "").trim(), tags, ts: nowISO() }, ...(t.comments || [])],
+    })),
+  }));
+  const deleteCommentFromDevice = (id, commentId) => update((prev) => ({
+    ...prev,
+    tablets: prev.tablets.map((t) => (t.id !== id ? t : { ...t, comments: (t.comments || []).filter((c) => c.id !== commentId) })),
+  }));
+  const tagSuggestions = mergeTags(usedTags, TAG_PRESETS).concat((data.handoverOfficers || []).map((o) => `@${o.name}`));
+  const authorSuggestions = (data.handoverOfficers || []).map((o) => o.name);
 
   // Import devices in bulk from an Excel/CSV file: IMEI, App Installed, Status, Hospital Name, Handed Over To Person
   function processImportRows(rows) {
     const warnings = [];
     let created = 0, updated = 0;
+    const importStart = Date.now();
 
     const KNOWN_FIELD_ALIASES = {
       imei: ["imei", "imei no", "imei number", "imei/serial no", "serial number", "serial no", "serial", "device serial"],
@@ -1228,7 +1403,7 @@ function TabletsTab({ data, update }) {
         const existingIdx = tablets.findIndex((t) => t.serialNumber.trim().toLowerCase() === imei.toLowerCase());
         const extraNote = Object.keys(customFields).length ? ` Extra columns: ${Object.entries(customFields).map(([k, v]) => `${k}=${v}`).join(", ")}.` : "";
         const historyEntry = {
-          date: todayISO(), type: existingIdx >= 0 ? "EDITED" : "ADDED",
+          date: todayISO(), ts: nowISO(), type: existingIdx >= 0 ? "EDITED" : "ADDED",
           detail: `Imported from Excel.${hospital ? ` Hospital: ${hospital.name}.` : ""}${handedToRaw ? ` Handed to: ${handedToRaw}.` : ""} Status: ${status}.${extraNote}`,
         };
 
@@ -1243,7 +1418,7 @@ function TabletsTab({ data, update }) {
           updated++;
         } else {
           tablets.push({
-            id: uid("tab"), serialNumber: imei, model: "IVAS Tablet",
+            id: uid("tab"), serialNumber: imei, model: "IVAS Tablet", createdAt: new Date(importStart - idx).toISOString(), tags: [], comments: [],
             currentHospitalId: hospital?.id || "", assignedStaffId, assignedStaffName,
             nadraInstalled, batteryHealth: 100, status, remarks: "", customFields, history: [historyEntry],
           });
@@ -1253,6 +1428,7 @@ function TabletsTab({ data, update }) {
       return { ...prev, tablets };
     });
     setImportSummary({ created, updated, warnings });
+    resetFilters(); setSortBy("newest"); setView("devices");
   }
 
   async function handleImportFile(e) {
@@ -1273,17 +1449,30 @@ function TabletsTab({ data, update }) {
   }
 
   function save(t) {
+    const isNewDevice = !data.tablets.some((x) => x.id === t.id);
+    if (isNewDevice) {
+      const dup = data.tablets.find((x) => String(x.serialNumber).trim().toLowerCase() === String(t.serialNumber).trim().toLowerCase());
+      if (dup) {
+        setShowForm(false); setEditing(null);
+        resetFilters(); setSearch(dup.serialNumber); setView("devices"); setFlashId(dup.id); setExpanded(dup.id);
+        setNotice({ tone: "warn", text: `A device with IMEI/serial ${dup.serialNumber} already exists - it is shown below. No duplicate was created.` });
+        return;
+      }
+    }
     update((prev) => {
       const exists = prev.tablets.some((x) => x.id === t.id);
       const history = exists
-        ? [{ date: todayISO(), type: "EDITED", detail: "Device details updated" }, ...(t.history || [])]
-        : [{ date: todayISO(), type: "ADDED", detail: "Device record created" }];
+        ? [{ date: todayISO(), ts: nowISO(), type: "EDITED", detail: "Device details updated" }, ...(t.history || [])]
+        : [{ date: todayISO(), ts: nowISO(), type: "ADDED", detail: "Device record created" }];
       return {
         ...prev,
-        tablets: exists ? prev.tablets.map((x) => (x.id === t.id ? { ...t, history } : x)) : [...prev.tablets, { ...t, history }],
+        tablets: exists
+          ? prev.tablets.map((x) => (x.id === t.id ? { ...t, history } : x))
+          : [...prev.tablets, { ...t, createdAt: nowISO(), comments: [], history }],
       };
     });
     setShowForm(false); setEditing(null);
+    if (isNewDevice) announceAdded(t.id, t.serialNumber);
   }
 
   function remove(id) {
@@ -1292,10 +1481,11 @@ function TabletsTab({ data, update }) {
 
   // Takeover from an external source (e.g. DHO office) into a warehouse, with inspection
   function takeoverFromSource(payload) {
+    const newId = uid("tab");
     update((prev) => {
       const conditionOk = payload.overallCondition !== "Damaged";
       const historyEntry = {
-        date: payload.date, type: "TAKEOVER_SOURCE",
+        date: payload.date, ts: nowISO(), type: "TAKEOVER_SOURCE",
         detail: `Received from ${payload.source}${payload.receivedBy ? ` by ${payload.receivedBy}` : ""} into ${hospitalName(payload.warehouseId)}. Condition: ${payload.overallCondition}. Checklist passed: ${payload.checklist.filter(Boolean).length}/${payload.checklistLabels.length}.${payload.remarks ? " Remarks: " + payload.remarks : ""}`,
       };
       const existing = prev.tablets.find((t) => t.id === payload.tabletId);
@@ -1310,7 +1500,7 @@ function TabletsTab({ data, update }) {
         };
       }
       const newTablet = {
-        id: uid("tab"), serialNumber: payload.serialNumber, model: payload.model,
+        id: newId, serialNumber: payload.serialNumber, model: payload.model, createdAt: nowISO(), tags: [], comments: [],
         currentHospitalId: payload.warehouseId, assignedStaffId: null,
         nadraInstalled: false, batteryHealth: payload.batteryHealth || 100,
         status: conditionOk ? "In Stock" : "Damaged", remarks: payload.remarks,
@@ -1319,6 +1509,7 @@ function TabletsTab({ data, update }) {
       return { ...prev, tablets: [...prev.tablets, newTablet] };
     });
     setTakeoverSourceTablet(null);
+    announceAdded(payload.tabletId || newId, payload.serialNumber, !!payload.tabletId);
   }
 
   // Handover: dispatch a device from warehouse to a hospital + staff member
@@ -1328,7 +1519,7 @@ function TabletsTab({ data, update }) {
       tablets: prev.tablets.map((t) => t.id !== tablet.id ? t : {
         ...t, currentHospitalId: payload.hospitalId, assignedStaffId: payload.staffId, status: "Assigned",
         history: [{
-          date: payload.date, type: "HANDOVER",
+          date: payload.date, ts: nowISO(), type: "HANDOVER",
           detail: `Handed over to ${hospitalName(payload.hospitalId)} / ${staffName(payload.staffId)}${payload.handedOverBy ? ` by ${payload.handedOverBy}` : ""}. Condition: ${payload.condition}. Accessories given: ${payload.accessories.join(", ") || "None"}.${payload.remarks ? " Remarks: " + payload.remarks : ""}`,
         }, ...(t.history || [])],
       }),
@@ -1344,7 +1535,7 @@ function TabletsTab({ data, update }) {
         ...t, assignedStaffId: null, status: payload.condition === "Damaged" ? "Damaged" : "In Stock",
         remarks: payload.remarks,
         history: [{
-          date: payload.date, type: "TAKEOVER_HOSPITAL",
+          date: payload.date, ts: nowISO(), type: "TAKEOVER_HOSPITAL",
           detail: `Taken over from ${hospitalName(t.currentHospitalId)}${payload.receivedBy ? ` by ${payload.receivedBy}` : ""}. Condition: ${payload.condition}. Accessories returned: ${payload.accessories.join(", ") || "None"}.${payload.inspectionNotes ? " Inspection: " + payload.inspectionNotes : ""}${payload.remarks ? " Remarks: " + payload.remarks : ""}`,
         }, ...(t.history || [])],
       }),
@@ -1362,7 +1553,7 @@ function TabletsTab({ data, update }) {
           ...t, currentHospitalId: letter.hospitalId, assignedStaffId: letter.takenOverStaffId || null,
           assignedStaffName: letter.takenOverStaffId ? null : letter.takenOverName, status: "Assigned",
           history: [{
-            date: row.date, type: "HANDOVER",
+            date: row.date, ts: nowISO(), type: "HANDOVER",
             detail: `Handed over to ${hospitalName(letter.hospitalId)} / ${letter.takenOverName}${letter.takenOverDesignation ? ` (${letter.takenOverDesignation})` : ""} by ${letter.handingOverName}${letter.handingOverDesignation ? ` (${letter.handingOverDesignation})` : ""}. Counter: ${row.counter || "-"}. Status: ${row.status || "-"}.${letter.refNo ? ` Ref: ${letter.refNo}.` : ""}`,
           }, ...(t.history || [])],
         };
@@ -1375,7 +1566,7 @@ function TabletsTab({ data, update }) {
         if (!serial) return;
         const idx = barcodeRolls.findIndex((b) => b.serialNumber.trim().toLowerCase() === serial.toLowerCase());
         const historyEntry = {
-          date: row.date, type: "HANDOVER",
+          date: row.date, ts: nowISO(), type: "HANDOVER",
           detail: `Handed over to ${hospitalName(letter.hospitalId)} / ${letter.takenOverName} by ${letter.handingOverName}. Counter: ${row.counter || "-"}. Status: ${row.status || "-"}.${letter.refNo ? ` Ref: ${letter.refNo}.` : ""}`,
         };
         if (idx >= 0) {
@@ -1432,7 +1623,7 @@ function TabletsTab({ data, update }) {
           return {
             ...t, status: asOld.oldStatus || "Damaged", assignedStaffId: null, assignedStaffName: null,
             history: [{
-              date: asOld.date, type: "REPLACED_OUT",
+              date: asOld.date, ts: nowISO(), type: "REPLACED_OUT",
               detail: `Replaced with new device IMEI ${newSerial(asOld.newTabletId)} at ${hospitalName(letter.hospitalId)}. Reason: ${asOld.reason || "-"}. Processed by ${letter.handingOverName}.${letter.refNo ? ` Ref: ${letter.refNo}.` : ""}`,
             }, ...(t.history || [])],
           };
@@ -1442,7 +1633,7 @@ function TabletsTab({ data, update }) {
             ...t, currentHospitalId: letter.hospitalId, assignedStaffId: letter.takenOverStaffId || null,
             assignedStaffName: letter.takenOverStaffId ? null : letter.takenOverName, status: "Assigned",
             history: [{
-              date: asNew.date, type: "REPLACED_IN",
+              date: asNew.date, ts: nowISO(), type: "REPLACED_IN",
               detail: `Issued to ${hospitalName(letter.hospitalId)} / ${letter.takenOverName} replacing old device IMEI ${newSerial(asNew.oldTabletId)}. Reason: ${asNew.reason || "-"}. Counter: ${asNew.counter || "-"}.${letter.refNo ? ` Ref: ${letter.refNo}.` : ""}`,
             }, ...(t.history || [])],
           };
@@ -1457,17 +1648,72 @@ function TabletsTab({ data, update }) {
   const allLogEntries = useMemo(() => {
     const rows = [];
     data.tablets.forEach((t) => (t.history || []).forEach((h) => rows.push({ ...h, tablet: t })));
-    return rows.sort((a, b) => (a.date < b.date ? 1 : -1));
+    return rows.sort((a, b) => String(b.ts || b.date).localeCompare(String(a.ts || a.date)));
   }, [data.tablets]);
 
-  const filteredLog = allLogEntries.filter((e) => !search || [e.tablet.serialNumber, e.detail].join(" ").toLowerCase().includes(search.toLowerCase()));
+  const renderExpanded = (t) => (
+<div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+                              <DeviceNotesPanel
+                                tablet={t} tagSuggestions={tagSuggestions} authorSuggestions={authorSuggestions}
+                                author={commentAuthor} setAuthor={setCommentAuthor}
+                                onAddTag={addTagToDevice} onRemoveTag={removeTagFromDevice}
+                                onAddComment={addCommentToDevice}
+                                onAskDeleteComment={(tabletId, commentId) => setConfirmDeleteComment({ tabletId, commentId })}
+                                onTagClick={(tg) => setTagFilter(tg)}
+                              />
+                              <div>
+                                <p className="mb-2 text-xs font-semibold uppercase text-slate-400">Device details</p>
+                                <dl className="mb-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+                                  <dt className="text-slate-400">Added to system</dt>
+                                  <dd className="text-slate-700">{t.createdAt ? fmtDateTime(t.createdAt) : "Before time tracking started"}</dd>
+                                  <dt className="text-slate-400">Last activity</dt>
+                                  <dd className="text-slate-700">{t.history && t.history[0] ? (t.history[0].ts ? fmtDateTime(t.history[0].ts) : fmtDate(t.history[0].date)) : "-"}</dd>
+                                  {t.remarks && (<><dt className="text-slate-400">Remarks</dt><dd className="text-slate-700">{t.remarks}</dd></>)}
+                                </dl>
+                                {t.customFields && Object.keys(t.customFields).length > 0 && (
+                                  <div className="mb-3">
+                                    <p className="mb-1.5 text-xs font-semibold uppercase text-slate-400">Additional imported fields</p>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {Object.entries(t.customFields).map(([k, v]) => (
+                                        <Badge key={k} tone="slate">{k}: {v}</Badge>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                                <p className="mb-2 text-xs font-semibold uppercase text-slate-400">Custody history</p>
+                                {(!t.history || t.history.length === 0) ? (
+                                  <p className="text-xs text-slate-400">No custody events recorded yet.</p>
+                                ) : (
+                                  <ol className="flex flex-col gap-2.5">
+                                    {t.history.map((h, i) => {
+                                      const meta = custodyMeta(h.type);
+                                      const Icon = meta.icon;
+                                      return (
+                                        <li key={i} className="flex gap-2.5 text-xs">
+                                          <span className="mt-0.5 shrink-0" style={{ color: meta.color }}><Icon size={14} /></span>
+                                          <div>
+                                            <p>
+                                              <span className="font-medium text-slate-700">{meta.label}</span>{" "}
+                                              <span className="text-slate-400" title={h.ts ? `Recorded ${fmtDateTime(h.ts)}` : undefined}>- {fmtDate(h.date)}{h.ts ? `, ${fmtTime(h.ts)}` : ""}</span>
+                                            </p>
+                                            <p className="text-slate-500">{h.detail}</p>
+                                          </div>
+                                        </li>
+                                      );
+                                    })}
+                                  </ol>
+                                )}
+                              </div>
+                            </div>
+  );
+
+  const filteredLog = allLogEntries.filter((e) => matchesQuery(`${e.tablet.serialNumber} ${e.detail} ${custodyMeta(e.type).label}`.toLowerCase(), search));
 
   return (
     <div>
       <Toolbar
         title="Tablet assets - handover / takeover"
         subtitle="Full chain of custody: receive from source, inspect, hand over to hospitals, and take back."
-        search={search} setSearch={setSearch}
       >
         <Btn variant="primary" onClick={() => setTakeoverSourceTablet({})}><Inbox size={15} /> Takeover device</Btn>
         <Btn onClick={() => setShowLetterModal(true)}><FileText size={15} /> Handover letter</Btn>
@@ -1484,6 +1730,76 @@ function TabletsTab({ data, update }) {
       <div className="mb-4 flex gap-1 rounded-md bg-slate-100 p-1 w-fit">
         <button onClick={() => setView("devices")} className={cx("rounded px-3 py-1.5 text-sm font-medium", view === "devices" ? "bg-white shadow-sm text-slate-900" : "text-slate-500")}>Devices</button>
         <button onClick={() => setView("log")} className={cx("rounded px-3 py-1.5 text-sm font-medium", view === "log" ? "bg-white shadow-sm text-slate-900" : "text-slate-500")}>Handover / takeover log</button>
+      </div>
+
+      {notice && (
+        <div className={cx("mb-4 flex items-start justify-between gap-2 rounded-md border px-3 py-2.5 text-sm", notice.tone === "warn" ? "border-amber-200 bg-amber-50 text-amber-800" : "border-emerald-200 bg-emerald-50 text-emerald-800")}>
+          <p className="font-medium">{notice.text}</p>
+          <button type="button" onClick={() => setNotice(null)} className="shrink-0 opacity-60 hover:opacity-100"><X size={14} /></button>
+        </div>
+      )}
+
+      <div className="mb-4 rounded-lg border border-slate-200 bg-white p-3">
+        <div className="relative">
+          <Search size={16} className="absolute left-3 top-3 text-slate-400" />
+          <TextInput
+            value={search} onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search last 3-4 digits of IMEI, hospital, staff, tag, comment..."
+            className="py-2.5 pl-9 pr-9"
+          />
+          {search && (
+            <button type="button" onClick={() => setSearch("")} title="Clear search" className="absolute right-2.5 top-2.5 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"><X size={16} /></button>
+          )}
+        </div>
+        <p className="mt-1 text-[11px] text-slate-400">{isDigitQuery(search) && filtered.length > 0 && filtered.every((x) => endsWithDigits(x, search)) ? `Showing devices whose IMEI ends with ${search.trim()}` : "Tip: type the last 3-4 digits of the IMEI (e.g. 4821). Multiple words narrow results, e.g. \"faulty 4821\"."}</p>
+
+        {view === "devices" && (
+          <>
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              {[["", "All", data.tablets.length], ...TABLET_STATUSES.filter((st) => statusCounts[st]).map((st) => [st, st, statusCounts[st]])].map(([val, label, count]) => (
+                <button
+                  key={val || "all"} type="button"
+                  onClick={() => setStatusFilter(val && statusFilter === val ? "" : val)}
+                  className={cx("rounded-full border px-2.5 py-1 text-xs font-medium transition-colors", statusFilter === val ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 text-slate-600 hover:bg-slate-50")}
+                >
+                  {label} <span className={statusFilter === val ? "text-slate-300" : "text-slate-400"}>{count}</span>
+                </button>
+              ))}
+            </div>
+            <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              <Select value={locationFilter} onChange={(e) => setLocationFilter(e.target.value)}>
+                <option value="">All locations</option>
+                {locationOptions.map((l) => <option key={l.id} value={l.id}>{l.name} ({l.count})</option>)}
+              </Select>
+              <Select value={tagFilter} onChange={(e) => setTagFilter(e.target.value)}>
+                <option value="">All tags</option>
+                {usedTags.map((tg) => <option key={tg} value={tg}>{tg.startsWith("@") ? tg : `#${tg}`}</option>)}
+              </Select>
+              <Select value={nadraFilter} onChange={(e) => setNadraFilter(e.target.value)}>
+                <option value="">NADRA app: any</option>
+                <option value="yes">NADRA app installed</option>
+                <option value="no">NADRA app not installed</option>
+              </Select>
+              <Select value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
+                <option value="newest">Sort: Newest added first</option>
+                <option value="updated">Sort: Recently updated</option>
+                <option value="oldest">Sort: Oldest first</option>
+                <option value="serial">Sort: IMEI / serial</option>
+              </Select>
+            </div>
+          </>
+        )}
+
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+          <span>
+            {view === "devices"
+              ? `Showing ${filtered.length} of ${data.tablets.length} device${data.tablets.length === 1 ? "" : "s"}`
+              : `Showing ${filteredLog.length} of ${allLogEntries.length} event${allLogEntries.length === 1 ? "" : "s"}`}
+          </span>
+          {hasActiveFilters && (
+            <button type="button" onClick={resetFilters} className="font-medium text-slate-700 underline hover:text-slate-900">Clear search &amp; filters</button>
+          )}
+        </div>
       </div>
 
       {importSummary && (
@@ -1519,8 +1835,14 @@ function TabletsTab({ data, update }) {
       {view === "devices" ? (
         data.tablets.length === 0 ? (
           <EmptyState icon={TabletIcon} title="No devices registered" subtitle="Use 'Takeover device' to record a device received from DHO office or another source." />
+        ) : filtered.length === 0 ? (
+          <div className="rounded-lg border border-slate-200 bg-white pb-6">
+            <EmptyState icon={Search} title="No devices match your search or filters" subtitle="Try fewer words, or clear the filters." />
+            <div className="text-center"><Btn onClick={resetFilters}>Clear search &amp; filters</Btn></div>
+          </div>
         ) : (
-          <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+          <>
+          <div className="hidden md:block overflow-x-auto rounded-lg border border-slate-200 bg-white">
             <table className="w-full min-w-[720px] text-sm">
               <thead className="bg-slate-50 text-left text-xs uppercase text-slate-400">
                 <tr>
@@ -1535,7 +1857,7 @@ function TabletsTab({ data, update }) {
                   const eligibleForHandover = t.status === "In Stock";
                   return (
                     <Fragment key={t.id}>
-                      <tr className="border-t border-slate-100 hover:bg-slate-50">
+                      <tr className={cx("border-t border-slate-100 hover:bg-slate-50 transition-colors", flashId === t.id && "bg-emerald-50")}>
                         <td className="pl-4">
                           {eligibleForHandover && (
                             <input
@@ -1551,7 +1873,25 @@ function TabletsTab({ data, update }) {
                             <ChevronDown size={15} className={cx("transition-transform", isOpen && "rotate-180")} />
                           </button>
                         </td>
-                        <td className="py-2.5 font-medium text-slate-700">{t.serialNumber}<p className="text-xs font-normal text-slate-400">{t.model}</p></td>
+                        <td className="py-2.5 pr-2 font-medium text-slate-700">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono"><SerialText value={t.serialNumber} query={search} /></span>
+                            {isRecent(t.createdAt) && <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-700">New</span>}
+                          </div>
+                          <p className="text-xs font-normal text-slate-400"><Highlight text={t.model} query={search} /></p>
+                          {t.createdAt && <p className="text-[11px] font-normal text-slate-400">Added {fmtDateTime(t.createdAt)}</p>}
+                          {((t.tags || []).length > 0 || (t.comments || []).length > 0) && (
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
+                              {(t.tags || []).slice(0, 3).map((tg) => (
+                                <button key={tg} type="button" onClick={() => setTagFilter(tg)} title="Show all devices with this tag" className="rounded-full bg-blue-50 px-1.5 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100">{tg.startsWith("@") ? tg : `#${tg}`}</button>
+                              ))}
+                              {(t.tags || []).length > 3 && <span className="text-[11px] font-normal text-slate-400">+{(t.tags || []).length - 3}</span>}
+                              {(t.comments || []).length > 0 && (
+                                <button type="button" onClick={() => setExpanded(t.id)} title="Open comments" className="inline-flex items-center gap-0.5 text-[11px] font-normal text-slate-500 hover:text-slate-800"><MessageSquare size={11} /> {(t.comments || []).length}</button>
+                              )}
+                            </div>
+                          )}
+                        </td>
                         <td><Badge tone={t.status === "Assigned" ? "blue" : t.status === "In Stock" ? "green" : t.status === "Damaged" || t.status === "Lost" ? "red" : "amber"}>{t.status}</Badge></td>
                         <td className="text-slate-600">{t.currentHospitalId ? hospitalName(t.currentHospitalId) : "-"}</td>
                         <td className="text-slate-600">{staffLabel(t)}</td>
@@ -1572,36 +1912,7 @@ function TabletsTab({ data, update }) {
                       {isOpen && (
                         <tr className="bg-slate-50/70 border-t border-slate-100">
                           <td colSpan={9} className="px-4 py-3">
-                            {t.customFields && Object.keys(t.customFields).length > 0 && (
-                              <div className="mb-3">
-                                <p className="mb-1.5 text-xs font-semibold uppercase text-slate-400">Additional imported fields</p>
-                                <div className="flex flex-wrap gap-1.5">
-                                  {Object.entries(t.customFields).map(([k, v]) => (
-                                    <Badge key={k} tone="slate">{k}: {v}</Badge>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-                            <p className="mb-2 text-xs font-semibold uppercase text-slate-400">Custody history</p>
-                            {(!t.history || t.history.length === 0) ? (
-                              <p className="text-xs text-slate-400">No custody events recorded yet.</p>
-                            ) : (
-                              <ol className="flex flex-col gap-2.5">
-                                {t.history.map((h, i) => {
-                                  const meta = custodyMeta(h.type);
-                                  const Icon = meta.icon;
-                                  return (
-                                    <li key={i} className="flex gap-2.5 text-xs">
-                                      <span className="mt-0.5 shrink-0" style={{ color: meta.color }}><Icon size={14} /></span>
-                                      <div>
-                                        <p><span className="font-medium text-slate-700">{meta.label}</span> <span className="text-slate-400">- {fmtDate(h.date)}</span></p>
-                                        <p className="text-slate-500">{h.detail}</p>
-                                      </div>
-                                    </li>
-                                  );
-                                })}
-                              </ol>
-                            )}
+                            {renderExpanded(t)}
                           </td>
                         </tr>
                       )}
@@ -1611,10 +1922,61 @@ function TabletsTab({ data, update }) {
               </tbody>
             </table>
           </div>
+          <div className="flex flex-col gap-3 md:hidden">
+            {filtered.map((t) => {
+              const isOpen = expanded === t.id;
+              return (
+                <div key={t.id} className={cx("rounded-lg border p-3 transition-colors", flashId === t.id ? "border-emerald-300 bg-emerald-50" : "border-slate-200 bg-white")}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="break-all font-mono text-base text-slate-800"><SerialText value={t.serialNumber} query={search} /></p>
+                      <p className="text-xs text-slate-400">{t.model}</p>
+                      {t.createdAt && <p className="text-[11px] text-slate-400">Added {fmtDateTime(t.createdAt)}</p>}
+                    </div>
+                    <div className="flex shrink-0 flex-col items-end gap-1">
+                      <Badge tone={statusTone(t.status)}>{t.status}</Badge>
+                      {isRecent(t.createdAt) && <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-700">New</span>}
+                    </div>
+                  </div>
+                  <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
+                    <dt className="text-slate-400">Location</dt><dd className="text-slate-700">{t.currentHospitalId ? hospitalName(t.currentHospitalId) : "-"}</dd>
+                    <dt className="text-slate-400">Staff</dt><dd className="text-slate-700">{staffLabel(t)}</dd>
+                    <dt className="text-slate-400">NADRA app</dt><dd className="text-slate-700">{t.nadraInstalled ? "Installed" : "Not installed"}</dd>
+                    <dt className="text-slate-400">Battery</dt><dd className="text-slate-700">{t.batteryHealth ? `${t.batteryHealth}%` : "-"}</dd>
+                  </dl>
+                  {((t.tags || []).length > 0 || (t.comments || []).length > 0) && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1">
+                      {(t.tags || []).map((tg) => (
+                        <button key={tg} type="button" onClick={() => setTagFilter(tg)} className="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">{tg.startsWith("@") ? tg : `#${tg}`}</button>
+                      ))}
+                      {(t.comments || []).length > 0 && <span className="inline-flex items-center gap-0.5 text-[11px] text-slate-500"><MessageSquare size={11} /> {(t.comments || []).length}</span>}
+                    </div>
+                  )}
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    {t.status === "In Stock" && (
+                      <label className="flex items-center gap-1.5 rounded-md border border-slate-200 px-2 py-1.5 text-xs text-slate-600">
+                        <input type="checkbox" className="h-4 w-4" checked={selectedForHandover.has(t.id)} onChange={() => toggleSelectForHandover(t.id)} /> Select
+                      </label>
+                    )}
+                    {t.status === "Assigned" ? (
+                      <Btn className="py-2 px-3 text-xs" onClick={() => setTakeoverHospitalTablet(t)}><ClipboardCheck size={14} /> Takeover</Btn>
+                    ) : (
+                      <Btn className="py-2 px-3 text-xs" onClick={() => setHandoverTablet(t)}><Send size={14} /> Handover</Btn>
+                    )}
+                    <Btn className="py-2 px-3 text-xs" onClick={() => setExpanded(isOpen ? null : t.id)}><MessageSquare size={14} /> {isOpen ? "Hide" : "Details"}</Btn>
+                    <button className="rounded p-2 text-slate-400 hover:bg-slate-200" aria-label="Edit" onClick={() => { setEditing(t); setShowForm(true); }}><Pencil size={16} /></button>
+                    <button className="rounded p-2 text-slate-400 hover:bg-red-100 hover:text-red-600" aria-label="Delete" onClick={() => setConfirmDeleteId(t.id)}><Trash2 size={16} /></button>
+                  </div>
+                  {isOpen && <div className="mt-3 border-t border-slate-200 pt-3">{renderExpanded(t)}</div>}
+                </div>
+              );
+            })}
+          </div>
+          </>
         )
       ) : (
         filteredLog.length === 0 ? (
-          <EmptyState icon={History} title="No handover / takeover events yet" subtitle="Events appear here as devices are taken over, handed over, or returned." />
+          <EmptyState icon={History} title={allLogEntries.length > 0 ? "No events match your search" : "No handover / takeover events yet"} subtitle={allLogEntries.length > 0 ? "Try fewer words or clear the search." : "Events appear here as devices are taken over, handed over, or returned."} />
         ) : (
           <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
             <table className="w-full min-w-[720px] text-sm">
@@ -1627,8 +1989,8 @@ function TabletsTab({ data, update }) {
                   const Icon = meta.icon;
                   return (
                     <tr key={i} className="border-t border-slate-100">
-                      <td className="py-2.5 pl-4 text-slate-500 whitespace-nowrap">{fmtDate(e.date)}</td>
-                      <td className="font-medium text-slate-700 whitespace-nowrap">{e.tablet.serialNumber}</td>
+                      <td className="py-2.5 pl-4 text-slate-500 whitespace-nowrap">{fmtDate(e.date)}{e.ts && <p className="text-[11px] text-slate-400">{fmtTime(e.ts)}</p>}</td>
+                      <td className="font-medium text-slate-700 whitespace-nowrap"><Highlight text={e.tablet.serialNumber} query={search} /></td>
                       <td>
                         <span className="inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap" style={{ color: meta.color }}>
                           <Icon size={14} /> {meta.label}
@@ -1668,6 +2030,14 @@ function TabletsTab({ data, update }) {
           onConfirm={replaceViaLetter} onClose={() => setShowReplacementModal(false)}
         />
       )}
+      {confirmDeleteComment && (
+        <ConfirmDialog
+          title="Delete comment"
+          message="Delete this comment? This cannot be undone."
+          onCancel={() => setConfirmDeleteComment(null)}
+          onConfirm={() => { deleteCommentFromDevice(confirmDeleteComment.tabletId, confirmDeleteComment.commentId); setConfirmDeleteComment(null); }}
+        />
+      )}
       {confirmDeleteId && (
         <ConfirmDialog
           message="Delete this device record? Its custody history will also be removed. This cannot be undone."
@@ -1679,11 +2049,116 @@ function TabletsTab({ data, update }) {
   );
 }
 
+const tagLabel = (tg) => (tg.startsWith("@") ? tg : `#${tg}`);
+
+function TagChip({ tag, onClick, onRemove }) {
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">
+      {onClick ? <button type="button" onClick={onClick} title="Show all devices with this tag" className="hover:underline">{tagLabel(tag)}</button> : tagLabel(tag)}
+      {onRemove && <button type="button" onClick={onRemove} title="Remove tag" className="text-blue-400 hover:text-blue-700"><X size={11} /></button>}
+    </span>
+  );
+}
+
+function DeviceNotesPanel({ tablet, tagSuggestions, authorSuggestions, author, setAuthor, onAddTag, onRemoveTag, onAddComment, onAskDeleteComment, onTagClick }) {
+  const [text, setText] = useState("");
+  const [tags, setTags] = useState([]);
+  const [tagDraft, setTagDraft] = useState("");
+  const [deviceTagDraft, setDeviceTagDraft] = useState("");
+  const tagListId = `tag-list-${tablet.id}`;
+  const authorListId = `author-list-${tablet.id}`;
+  const comments = tablet.comments || [];
+  const deviceTags = tablet.tags || [];
+  const clean = (v) => v.trim().replace(/^#/, "");
+
+  const addDraftTag = () => {
+    const v = clean(tagDraft);
+    if (v) setTags((prev) => mergeTags(prev, [v]));
+    setTagDraft("");
+  };
+  const toggleQuickTag = (tg) => setTags((prev) => (prev.some((x) => sameTag(x, tg)) ? prev.filter((x) => !sameTag(x, tg)) : [...prev, tg]));
+  const addDeviceTag = () => {
+    const v = clean(deviceTagDraft);
+    if (v) onAddTag(tablet.id, v);
+    setDeviceTagDraft("");
+  };
+  const post = () => {
+    if (!text.trim()) return;
+    const pending = clean(tagDraft);
+    onAddComment(tablet.id, { text, author, tags: pending ? mergeTags(tags, [pending]) : tags });
+    setText(""); setTags([]); setTagDraft("");
+  };
+  const enterOrComma = (fn) => (e) => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); fn(); } };
+
+  return (
+    <div>
+      <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase text-slate-400"><MessageSquare size={13} /> Comments &amp; tags</p>
+      <datalist id={tagListId}>{tagSuggestions.map((x) => <option key={x} value={x} />)}</datalist>
+      <datalist id={authorListId}>{authorSuggestions.map((x) => <option key={x} value={x} />)}</datalist>
+
+      <div className="mb-3 flex flex-wrap items-center gap-1.5">
+        <Tag size={13} className="text-slate-400" />
+        {deviceTags.length === 0 && <span className="text-xs text-slate-400">No tags yet.</span>}
+        {deviceTags.map((tg) => <TagChip key={tg} tag={tg} onClick={() => onTagClick(tg)} onRemove={() => onRemoveTag(tablet.id, tg)} />)}
+        <input
+          list={tagListId} value={deviceTagDraft} onChange={(e) => setDeviceTagDraft(e.target.value)} onKeyDown={enterOrComma(addDeviceTag)} onBlur={addDeviceTag}
+          placeholder="+ add tag" className="w-28 rounded-full border border-dashed border-slate-300 bg-white px-2 py-0.5 text-xs focus:border-slate-500 focus:outline-none"
+        />
+      </div>
+
+      <div className="rounded-md border border-slate-200 bg-white p-2.5">
+        <TextArea rows={2} placeholder="Write a comment... (e.g. screen cracked, sent for repair, NADRA app updated)" value={text} onChange={(e) => setText(e.target.value)} />
+        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <TextInput list={authorListId} placeholder="Your name (optional)" value={author} onChange={(e) => setAuthor(e.target.value)} />
+          <TextInput list={tagListId} placeholder="Tag this comment - press Enter" value={tagDraft} onChange={(e) => setTagDraft(e.target.value)} onKeyDown={enterOrComma(addDraftTag)} />
+        </div>
+        {tags.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {tags.map((tg) => <TagChip key={tg} tag={tg} onRemove={() => setTags((prev) => prev.filter((x) => !sameTag(x, tg)))} />)}
+          </div>
+        )}
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="text-[11px] text-slate-400">Quick tags:</span>
+            {tagSuggestions.slice(0, 6).map((tg) => (
+              <button
+                key={tg} type="button" onClick={() => toggleQuickTag(tg)}
+                className={cx("rounded-full border px-2 py-0.5 text-[11px]", tags.some((x) => sameTag(x, tg)) ? "border-blue-300 bg-blue-50 text-blue-700" : "border-slate-200 text-slate-500 hover:bg-slate-50")}
+              >{tagLabel(tg)}</button>
+            ))}
+          </div>
+          <Btn variant="primary" className="px-3 py-1.5 text-xs" disabled={!text.trim()} onClick={post}>Post comment</Btn>
+        </div>
+      </div>
+
+      <div className="mt-3 flex flex-col gap-2">
+        {comments.length === 0 ? (
+          <p className="text-xs text-slate-400">No comments yet.</p>
+        ) : comments.map((c) => (
+          <div key={c.id} className="rounded-md border border-slate-200 bg-white p-2.5 text-xs">
+            <div className="flex items-start justify-between gap-2">
+              <p className="text-slate-500"><span className="font-medium text-slate-700">{c.author || "Unknown"}</span> - {fmtDateTime(c.ts)}</p>
+              <button type="button" title="Delete comment" onClick={() => onAskDeleteComment(tablet.id, c.id)} className="rounded p-0.5 text-slate-300 hover:bg-red-50 hover:text-red-600"><Trash2 size={12} /></button>
+            </div>
+            <p className="mt-1 whitespace-pre-wrap text-slate-700">{c.text}</p>
+            {(c.tags || []).length > 0 && (
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {c.tags.map((tg) => <TagChip key={tg} tag={tg} onClick={() => onTagClick(tg)} />)}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function TabletFormModal({ tablet, hospitals, staff, onSave, onClose }) {
   const [form, setForm] = useState(tablet || {
     id: uid("tab"), serialNumber: "", model: "", currentHospitalId: hospitals[0]?.id || "",
     assignedStaffId: null, nadraInstalled: false, batteryHealth: 100, status: "In Stock", remarks: "", history: [],
   });
+  const [tagsText, setTagsText] = useState(((tablet && tablet.tags) || []).join(", "));
   const eligibleStaff = staff.filter((s) => s.hospitalId === form.currentHospitalId);
   const isAssigned = form.status === "Assigned";
 
@@ -1719,12 +2194,13 @@ function TabletFormModal({ tablet, hospitals, staff, onSave, onClose }) {
           <input type="checkbox" checked={form.nadraInstalled} onChange={(e) => setForm((f) => ({ ...f, nadraInstalled: e.target.checked }))} />
           NADRA app installed
         </label>
+        <Field label="Tags (optional, comma separated)" className="col-span-2"><TextInput value={tagsText} onChange={(e) => setTagsText(e.target.value)} placeholder="e.g. new batch, needs NADRA app, Dr Soofan" /></Field>
         <Field label="Remarks" className="col-span-2"><TextArea rows={2} value={form.remarks} onChange={(e) => setForm((f) => ({ ...f, remarks: e.target.value }))} /></Field>
       </div>
       <p className="mt-3 text-xs text-slate-400">This form edits the device's current details directly without logging a custody event. For a proper chain-of-custody record, use "Handover" / "Takeover" instead.</p>
       <div className="mt-3 flex justify-end gap-2">
         <Btn onClick={onClose}>Cancel</Btn>
-        <Btn variant="primary" disabled={!form.serialNumber || (isAssigned && !form.assignedStaffId)} onClick={() => onSave(form)}>Save device</Btn>
+        <Btn variant="primary" disabled={!form.serialNumber.trim() || (isAssigned && !form.assignedStaffId)} onClick={() => onSave({ ...form, serialNumber: form.serialNumber.trim(), tags: parseTagsText(tagsText) })}>Save device</Btn>
       </div>
     </Modal>
   );
@@ -2086,9 +2562,7 @@ function HandoverLetterModal({ tablets, hospitals, staff, handoverOfficers = [],
   const [issuingWarehouseId, setIssuingWarehouseId] = useState(hospitals[0]?.id || "");
 
   const availableTablets = tablets.filter((t) => t.status === "In Stock");
-  const filteredAvailableTablets = availableTablets.filter((t) =>
-    !deviceSearch || [t.serialNumber, t.model].join(" ").toLowerCase().includes(deviceSearch.toLowerCase())
-  );
+  const filteredAvailableTablets = availableTablets.filter((t) => matchesQuery(deviceHaystack(t, hospitals, staff), deviceSearch));
   const eligibleStaff = staff.filter((s) => s.hospitalId === hospitalId);
   const hospital = hospitals.find((h) => h.id === hospitalId);
   const isOfficerManual = handingOverOfficerId === "__manual__";
@@ -2235,7 +2709,7 @@ function HandoverLetterModal({ tablets, hospitals, staff, handoverOfficers = [],
               <>
                 <div className="relative mb-2">
                   <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
-                  <TextInput placeholder="Search by serial number..." value={deviceSearch} onChange={(e) => setDeviceSearch(e.target.value)} className="pl-8" />
+                  <TextInput placeholder="Search by IMEI, hospital, tag, comment..." value={deviceSearch} onChange={(e) => setDeviceSearch(e.target.value)} className="pl-8" />
                 </div>
                 {filteredAvailableTablets.length === 0 ? (
                   <p className="rounded-md bg-slate-50 px-3 py-2 text-xs text-slate-400">No devices match "{deviceSearch}".</p>
@@ -2551,9 +3025,7 @@ function ReplacementLetterModal({ tablets, hospitals, staff, handoverOfficers = 
   const [deviceSearch, setDeviceSearch] = useState("");
 
   const assignedAtHospital = tablets.filter((t) => t.status === "Assigned" && t.currentHospitalId === hospitalId);
-  const filteredAssignedAtHospital = assignedAtHospital.filter((t) =>
-    !deviceSearch || [t.serialNumber, t.model].join(" ").toLowerCase().includes(deviceSearch.toLowerCase())
-  );
+  const filteredAssignedAtHospital = assignedAtHospital.filter((t) => matchesQuery(deviceHaystack(t, hospitals, staff), deviceSearch));
   const availableTablets = tablets.filter((t) => t.status === "In Stock");
   const eligibleStaff = staff.filter((s) => s.hospitalId === hospitalId);
   const hospital = hospitals.find((h) => h.id === hospitalId);
@@ -2658,7 +3130,7 @@ function ReplacementLetterModal({ tablets, hospitals, staff, handoverOfficers = 
               <>
                 <div className="relative mb-2">
                   <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
-                  <TextInput placeholder="Search by serial number..." value={deviceSearch} onChange={(e) => setDeviceSearch(e.target.value)} className="pl-8" />
+                  <TextInput placeholder="Search by IMEI, hospital, tag, comment..." value={deviceSearch} onChange={(e) => setDeviceSearch(e.target.value)} className="pl-8" />
                 </div>
                 {filteredAssignedAtHospital.length === 0 ? (
                   <p className="rounded-md bg-slate-50 px-3 py-2 text-xs text-slate-400">No devices match "{deviceSearch}".</p>
