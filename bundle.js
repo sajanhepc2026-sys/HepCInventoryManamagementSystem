@@ -39,7 +39,8 @@ import {
   Upload,
   Menu,
   MessageSquare,
-  Tag
+  Tag,
+  Check
 } from "lucide-react";
 import {
   BarChart,
@@ -994,7 +995,8 @@ var CUSTODY_TYPES = {
   REPLACED_OUT: { label: "Replaced - removed from hospital", icon: RefreshCcw, color: "#A32D2D", tone: "red" },
   REPLACED_IN: { label: "Replaced - issued to hospital", icon: RefreshCcw, color: "#0F6E56", tone: "green" },
   ADDED: { label: "Record created", icon: Plus, color: "#5F5E5A", tone: "slate" },
-  EDITED: { label: "Details edited", icon: Pencil, color: "#5F5E5A", tone: "slate" }
+  EDITED: { label: "Details edited", icon: Pencil, color: "#5F5E5A", tone: "slate" },
+  IMEI_UPDATED: { label: "IMEI updated", icon: Pencil, color: "#5F5E5A", tone: "slate" }
 };
 function custodyMeta(type) {
   return CUSTODY_TYPES[type] || { label: type || "Event", icon: History, color: "#5F5E5A", tone: "slate" };
@@ -1013,6 +1015,7 @@ function TabletsTab({ data, update }) {
   const [importSummary, setImportSummary] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [selectedForHandover, setSelectedForHandover] = useState(/* @__PURE__ */ new Set());
+  const [showImeiModal, setShowImeiModal] = useState(false);
   const [statusFilter, setStatusFilter] = useState("");
   const [locationFilter, setLocationFilter] = useState("");
   const [tagFilter, setTagFilter] = useState("");
@@ -1494,6 +1497,55 @@ function TabletsTab({ data, update }) {
     });
     setNotice({ tone: "ok", text: 'Handover letter saved to the register - find it any time under the "Letters & custody" tab.' });
   }
+  function applyImeiChanges(changes) {
+    if (!changes.length) return;
+    update((prev) => {
+      const bySerial = new Map(changes.map((c) => [c.old, c.next]));
+      const byId = new Map(changes.map((c) => [c.id, c]));
+      const rewrite = (txt) => typeof txt === "string" ? txt.replace(/IMEI ([A-Za-z0-9-]+)/g, (m, ser) => bySerial.has(ser) ? `IMEI ${bySerial.get(ser)}` : m) : txt;
+      const tablets = prev.tablets.map((t) => {
+        const c = byId.get(t.id);
+        const oldHist = t.history || [];
+        const hist = oldHist.map((h) => {
+          if (h.type === "IMEI_UPDATED") return h;
+          const d = rewrite(h.detail);
+          return d === h.detail ? h : { ...h, detail: d };
+        });
+        const histChanged = hist.some((h, i) => h !== oldHist[i]);
+        if (!c && !histChanged) return t;
+        if (!c) return { ...t, history: hist };
+        return {
+          ...t,
+          serialNumber: c.next,
+          history: [{ date: todayISO(), ts: nowISO(), type: "IMEI_UPDATED", detail: `IMEI changed from ${c.old} to ${c.next}.` }, ...hist]
+        };
+      });
+      const pick = (id, serial) => id && byId.has(id) ? byId.get(id).next : bySerial.get((serial || "").trim());
+      const letters2 = (prev.letters || []).map((l) => {
+        let touched = false;
+        const items = (l.items || []).map((it) => {
+          if (it.kind === "tablet") {
+            const n = pick(it.tabletId, it.serial);
+            if (n !== void 0 && n !== it.serial) {
+              touched = true;
+              return { ...it, serial: n };
+            }
+          } else if (it.kind === "replacement") {
+            const o = pick(it.oldTabletId, it.oldSerial);
+            const n = pick(it.newTabletId, it.newSerial);
+            if (o !== void 0 && o !== it.oldSerial || n !== void 0 && n !== it.newSerial) {
+              touched = true;
+              return { ...it, oldSerial: o !== void 0 ? o : it.oldSerial, newSerial: n !== void 0 ? n : it.newSerial };
+            }
+          }
+          return it;
+        });
+        return touched ? { ...l, items } : l;
+      });
+      return { ...prev, tablets, letters: letters2 };
+    });
+    setNotice({ tone: "ok", text: `IMEI updated on ${changes.length} device${changes.length === 1 ? "" : "s"}. Each device's history shows the old and new IMEI.` });
+  }
   function replaceViaLetter(letter) {
     update((prev) => {
       const letterId = uid("ltr");
@@ -1703,25 +1755,39 @@ function TabletsTab({ data, update }) {
       ] }),
       importSummary.warnings.length > 0 && /* @__PURE__ */ jsx("ul", { className: "mt-1.5 list-disc pl-5 text-xs text-amber-700", children: importSummary.warnings.map((w, i) => /* @__PURE__ */ jsx("li", { children: w }, i)) })
     ] }),
-    view === "devices" && selectedForHandover.size > 0 && /* @__PURE__ */ jsxs("div", { className: "mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-900 bg-slate-50 px-3 py-2.5", children: [
-      /* @__PURE__ */ jsxs("p", { className: "text-sm font-medium text-slate-800", children: [
-        selectedForHandover.size,
-        " device",
-        selectedForHandover.size === 1 ? "" : "s",
-        " selected for handover"
-      ] }),
-      /* @__PURE__ */ jsxs("div", { className: "flex gap-2", children: [
-        /* @__PURE__ */ jsx(Btn, { className: "py-1.5 px-2.5 text-xs", onClick: () => {
-          const inStockIds = filtered.filter((t) => t.status === "In Stock").map((t) => t.id);
-          setSelectedForHandover(new Set(inStockIds));
-        }, children: "Select all in stock" }),
-        /* @__PURE__ */ jsx(Btn, { className: "py-1.5 px-2.5 text-xs", onClick: () => setSelectedForHandover(/* @__PURE__ */ new Set()), children: "Clear selection" }),
-        /* @__PURE__ */ jsxs(Btn, { variant: "primary", className: "py-1.5 px-2.5 text-xs", onClick: () => setShowLetterModal(true), children: [
-          /* @__PURE__ */ jsx(FileText, { size: 13 }),
-          " Generate handover letter"
+    view === "devices" && selectedForHandover.size > 0 && (() => {
+      const selectedCount = selectedForHandover.size;
+      const inStockSelected = data.tablets.filter((t) => selectedForHandover.has(t.id) && t.status === "In Stock").length;
+      return /* @__PURE__ */ jsxs("div", { className: "mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-900 bg-slate-50 px-3 py-2.5", children: [
+        /* @__PURE__ */ jsxs("p", { className: "text-sm font-medium text-slate-800", children: [
+          selectedCount,
+          " device",
+          selectedCount === 1 ? "" : "s",
+          " selected",
+          inStockSelected !== selectedCount && /* @__PURE__ */ jsxs("span", { className: "font-normal text-slate-500", children: [
+            " (",
+            inStockSelected,
+            " in stock - only those can be handed over)"
+          ] })
+        ] }),
+        /* @__PURE__ */ jsxs("div", { className: "flex flex-wrap gap-2", children: [
+          /* @__PURE__ */ jsx(Btn, { className: "py-1.5 px-2.5 text-xs", onClick: () => {
+            const inStockIds = filtered.filter((t) => t.status === "In Stock").map((t) => t.id);
+            setSelectedForHandover(new Set(inStockIds));
+          }, children: "Select all in stock" }),
+          /* @__PURE__ */ jsx(Btn, { className: "py-1.5 px-2.5 text-xs", onClick: () => setSelectedForHandover(new Set(filtered.map((t) => t.id))), children: "Select all shown" }),
+          /* @__PURE__ */ jsx(Btn, { className: "py-1.5 px-2.5 text-xs", onClick: () => setSelectedForHandover(/* @__PURE__ */ new Set()), children: "Clear selection" }),
+          /* @__PURE__ */ jsxs(Btn, { className: "py-1.5 px-2.5 text-xs", onClick: () => setShowImeiModal(true), children: [
+            /* @__PURE__ */ jsx(Pencil, { size: 13 }),
+            " Update IMEI"
+          ] }),
+          /* @__PURE__ */ jsxs(Btn, { variant: "primary", className: "py-1.5 px-2.5 text-xs", disabled: inStockSelected === 0, title: inStockSelected === 0 ? "Select at least one In Stock device" : void 0, onClick: () => setShowLetterModal(true), children: [
+            /* @__PURE__ */ jsx(FileText, { size: 13 }),
+            " Generate handover letter"
+          ] })
         ] })
-      ] })
-    ] }),
+      ] });
+    })(),
     view === "letters" ? /* @__PURE__ */ jsx(
       LettersView,
       {
@@ -1755,13 +1821,13 @@ function TabletsTab({ data, update }) {
         const eligibleForHandover = t.status === "In Stock";
         return /* @__PURE__ */ jsxs(Fragment, { children: [
           /* @__PURE__ */ jsxs("tr", { className: cx("border-t border-slate-100 hover:bg-slate-50 transition-colors", flashId === t.id && "bg-emerald-50"), children: [
-            /* @__PURE__ */ jsx("td", { className: "pl-4", children: eligibleForHandover && /* @__PURE__ */ jsx(
+            /* @__PURE__ */ jsx("td", { className: "pl-4", children: /* @__PURE__ */ jsx(
               "input",
               {
                 type: "checkbox",
                 checked: selectedForHandover.has(t.id),
                 onChange: () => toggleSelectForHandover(t.id),
-                title: "Select for handover"
+                title: eligibleForHandover ? "Select (handover / IMEI update)" : "Select (IMEI update only - not In Stock)"
               }
             ) }),
             /* @__PURE__ */ jsx("td", { children: /* @__PURE__ */ jsx("button", { onClick: () => setExpanded(isOpen ? null : t.id), className: "text-slate-400 hover:text-slate-700", children: /* @__PURE__ */ jsx(ChevronDown, { size: 15, className: cx("transition-transform", isOpen && "rotate-180") }) }) }),
@@ -1909,6 +1975,7 @@ function TabletsTab({ data, update }) {
     ),
     handoverTablet && /* @__PURE__ */ jsx(HandoverModal, { tablet: handoverTablet, hospitals: data.hospitals, staff: data.staff, onSave: handover, onClose: () => setHandoverTablet(null) }),
     takeoverHospitalTablet && /* @__PURE__ */ jsx(TakeoverHospitalModal, { tablet: takeoverHospitalTablet, onSave: takeoverFromHospital, onClose: () => setTakeoverHospitalTablet(null) }),
+    showImeiModal && /* @__PURE__ */ jsx(BulkImeiModal, { tablets: data.tablets, selectedIds: selectedForHandover, onApply: applyImeiChanges, onClose: () => setShowImeiModal(false) }),
     showLetterModal && /* @__PURE__ */ jsx(
       HandoverLetterModal,
       {
@@ -2899,6 +2966,175 @@ function downloadLetterHTML(html, filename) {
 function downloadLetterWord(html, filename) {
   const wordHtml = html.replace("<html>", '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">').replace("<head>", '<head>\n<meta name="ProgId" content="Word.Document">\n<meta name="Generator" content="Microsoft Word">');
   downloadFile(wordHtml, filename, "application/msword");
+}
+function parseImeiPairs(text) {
+  return (text || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => {
+    const p = l.split(/[\s,;\t]+/).filter(Boolean);
+    return p.length >= 2 ? { from: p[0], to: p[1] } : null;
+  }).filter(Boolean);
+}
+function planImeiChanges(tablets, selectedIds, mode, p) {
+  const sel = tablets.filter((t) => selectedIds.has(t.id));
+  const pairMap = /* @__PURE__ */ new Map();
+  if (mode === "list") parseImeiPairs(p.text).forEach((x) => {
+    if (!pairMap.has(x.from)) pairMap.set(x.from, x.to);
+  });
+  const rows = sel.map((t) => {
+    const old = (t.serialNumber || "").trim();
+    let next = old, status = "change", note = "";
+    if (mode === "prefix") {
+      const v = (p.value || "").trim();
+      if (!v) status = "idle";
+      else if (old.startsWith(v)) {
+        status = "skip";
+        note = "Already starts with this - skipped";
+      } else next = v + old;
+    } else if (mode === "suffix") {
+      const v = (p.value || "").trim();
+      if (!v) status = "idle";
+      else if (old.endsWith(v)) {
+        status = "skip";
+        note = "Already ends with this - skipped";
+      } else next = old + v;
+    } else if (mode === "replace") {
+      const f = p.find || "";
+      if (!f) status = "idle";
+      else if (!old.includes(f)) {
+        status = "skip";
+        note = "Text not found in this IMEI";
+      } else next = old.split(f).join((p.with || "").trim());
+    } else if (mode === "list") {
+      if (pairMap.size === 0) status = "idle";
+      else if (!pairMap.has(old)) {
+        status = "skip";
+        note = "Not in your pasted list";
+      } else next = (pairMap.get(old) || "").trim();
+    }
+    if (status === "change" && next === old) {
+      status = "skip";
+      note = "No change";
+    }
+    if (status === "change" && !next) {
+      status = "error";
+      note = "New IMEI would be empty";
+    }
+    return { id: t.id, old, next, status, note, warn: false };
+  });
+  const finalOf = new Map(rows.filter((r) => r.status === "change").map((r) => [r.id, r.next]));
+  const counts = /* @__PURE__ */ new Map();
+  tablets.forEach((t) => {
+    const k = (finalOf.has(t.id) ? finalOf.get(t.id) : t.serialNumber || "").trim().toLowerCase();
+    if (k) counts.set(k, (counts.get(k) || 0) + 1);
+  });
+  rows.forEach((r) => {
+    if (r.status !== "change") return;
+    if ((counts.get(r.next.toLowerCase()) || 0) > 1) {
+      r.status = "error";
+      r.note = "Duplicate - this IMEI already exists on another device";
+    } else if (!/^\d{15}$/.test(r.next)) r.warn = true;
+  });
+  const selSerials = new Set(rows.map((r) => r.old));
+  const unmatched = mode === "list" ? [...pairMap.keys()].filter((k) => !selSerials.has(k)).length : 0;
+  return { rows, unmatched };
+}
+function BulkImeiModal({ tablets, selectedIds, onApply, onClose }) {
+  const [mode, setMode] = useState("prefix");
+  const [value, setValue] = useState("");
+  const [findText, setFindText] = useState("");
+  const [withText, setWithText] = useState("");
+  const [listText, setListText] = useState("");
+  const { rows, unmatched } = useMemo(
+    () => planImeiChanges(tablets, selectedIds, mode, { value, find: findText, with: withText, text: listText }),
+    [tablets, selectedIds, mode, value, findText, withText, listText]
+  );
+  const changes = rows.filter((r) => r.status === "change");
+  const skipped = rows.filter((r) => r.status === "skip").length;
+  const errors = rows.filter((r) => r.status === "error").length;
+  const warns = changes.filter((r) => r.warn).length;
+  const idle = rows.length > 0 && rows.every((r) => r.status === "idle");
+  const modes = [
+    { id: "prefix", label: "Add to start" },
+    { id: "suffix", label: "Add to end" },
+    { id: "replace", label: "Find & replace" },
+    { id: "list", label: "Paste old \u2192 new list" }
+  ];
+  return /* @__PURE__ */ jsx(Modal, { title: `Update IMEI - ${rows.length} device${rows.length === 1 ? "" : "s"} selected`, onClose, width: "max-w-3xl", children: /* @__PURE__ */ jsxs("div", { className: "flex flex-col gap-4", children: [
+    /* @__PURE__ */ jsx("div", { className: "flex flex-wrap gap-1.5", children: modes.map((m) => /* @__PURE__ */ jsx(
+      "button",
+      {
+        type: "button",
+        onClick: () => setMode(m.id),
+        className: cx("rounded-md border px-3 py-1.5 text-sm font-medium", mode === m.id ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"),
+        children: m.label
+      },
+      m.id
+    )) }),
+    (mode === "prefix" || mode === "suffix") && /* @__PURE__ */ jsx(Field, { label: mode === "prefix" ? "Text to add at the START of every selected IMEI" : "Text to add at the END of every selected IMEI", children: /* @__PURE__ */ jsx(TextInput, { value, onChange: (e) => setValue(e.target.value), placeholder: mode === "prefix" ? "e.g. 8688130" : "e.g. 7", inputMode: "numeric", autoFocus: true }) }),
+    mode === "replace" && /* @__PURE__ */ jsxs("div", { className: "grid grid-cols-1 sm:grid-cols-2 gap-3", children: [
+      /* @__PURE__ */ jsx(Field, { label: "Find (inside the IMEI)", children: /* @__PURE__ */ jsx(TextInput, { value: findText, onChange: (e) => setFindText(e.target.value), placeholder: "e.g. 8688", autoFocus: true }) }),
+      /* @__PURE__ */ jsx(Field, { label: "Replace with (can be empty)", children: /* @__PURE__ */ jsx(TextInput, { value: withText, onChange: (e) => setWithText(e.target.value), placeholder: "e.g. 8699" }) })
+    ] }),
+    mode === "list" && /* @__PURE__ */ jsx(Field, { label: "One pair per line: current IMEI, then new IMEI (space, comma or tab between - works when pasted from two Excel columns)", children: /* @__PURE__ */ jsx(
+      "textarea",
+      {
+        value: listText,
+        onChange: (e) => setListText(e.target.value),
+        rows: 5,
+        placeholder: "12345678  868813012345678\n23456789  868813023456789",
+        className: cx(inputCls, "font-mono text-xs")
+      }
+    ) }),
+    /* @__PURE__ */ jsxs("div", { className: "flex flex-wrap gap-2 text-xs", children: [
+      /* @__PURE__ */ jsxs("span", { className: "rounded-full bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700", children: [
+        changes.length,
+        " will change"
+      ] }),
+      skipped > 0 && /* @__PURE__ */ jsxs("span", { className: "rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-600", children: [
+        skipped,
+        " skipped"
+      ] }),
+      errors > 0 && /* @__PURE__ */ jsxs("span", { className: "rounded-full bg-red-50 px-2.5 py-1 font-medium text-red-700", children: [
+        errors,
+        " blocked"
+      ] }),
+      warns > 0 && /* @__PURE__ */ jsxs("span", { className: "rounded-full bg-amber-50 px-2.5 py-1 font-medium text-amber-700", children: [
+        warns,
+        " not 15 digits"
+      ] }),
+      unmatched > 0 && /* @__PURE__ */ jsxs("span", { className: "rounded-full bg-amber-50 px-2.5 py-1 font-medium text-amber-700", children: [
+        unmatched,
+        " pasted line",
+        unmatched === 1 ? "" : "s",
+        " matched no selected device"
+      ] })
+    ] }),
+    /* @__PURE__ */ jsx("div", { className: "max-h-72 overflow-auto rounded-md border border-slate-200", children: idle ? /* @__PURE__ */ jsx("p", { className: "p-4 text-sm text-slate-400", children: "Enter a value above to preview the new IMEIs. Nothing is saved until you press Update." }) : /* @__PURE__ */ jsxs("table", { className: "w-full text-sm", children: [
+      /* @__PURE__ */ jsx("thead", { className: "sticky top-0 bg-slate-50 text-left text-xs uppercase text-slate-400", children: /* @__PURE__ */ jsxs("tr", { children: [
+        /* @__PURE__ */ jsx("th", { className: "py-2 pl-3 pr-2", children: "Current IMEI" }),
+        /* @__PURE__ */ jsx("th", { className: "pr-2", children: "New IMEI" }),
+        /* @__PURE__ */ jsx("th", { className: "pr-3", children: "Result" })
+      ] }) }),
+      /* @__PURE__ */ jsx("tbody", { children: rows.map((r) => /* @__PURE__ */ jsxs("tr", { className: "border-t border-slate-100", children: [
+        /* @__PURE__ */ jsx("td", { className: "whitespace-nowrap py-1.5 pl-3 pr-2 font-mono text-xs text-slate-600", children: r.old }),
+        /* @__PURE__ */ jsx("td", { className: cx("whitespace-nowrap pr-2 font-mono text-xs", r.status === "change" ? "font-semibold text-slate-900" : "text-slate-300"), children: r.status === "change" ? r.next : "-" }),
+        /* @__PURE__ */ jsx("td", { className: cx("pr-3 text-xs", r.status === "error" ? "text-red-600" : r.warn ? "text-amber-600" : r.status === "change" ? "text-emerald-600" : "text-slate-400"), children: r.status === "change" ? r.warn ? "Will change (not 15 digits)" : "Will change" : r.note })
+      ] }, r.id)) })
+    ] }) }),
+    /* @__PURE__ */ jsx("p", { className: "text-xs text-slate-400", children: "Duplicates are blocked automatically. Each device's history records the old and new IMEI, and saved letters / replacement notes that quote the old IMEI are updated to match." }),
+    /* @__PURE__ */ jsxs("div", { className: "flex justify-end gap-2", children: [
+      /* @__PURE__ */ jsx(Btn, { onClick: onClose, children: "Cancel" }),
+      /* @__PURE__ */ jsxs(Btn, { variant: "primary", disabled: changes.length === 0, onClick: () => {
+        onApply(changes);
+        onClose();
+      }, children: [
+        /* @__PURE__ */ jsx(Check, { size: 15 }),
+        " Update ",
+        changes.length,
+        " IMEI",
+        changes.length === 1 ? "" : "s"
+      ] })
+    ] })
+  ] }) });
 }
 function HandoverLetterModal({ tablets, hospitals, staff, handoverOfficers = [], initialDeviceIds = [], items = [], stockLevels = [], barcodeRolls = [], onConfirm, onClose }) {
   const [step, setStep] = useState("form");
