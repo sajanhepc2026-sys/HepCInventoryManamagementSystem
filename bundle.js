@@ -2964,7 +2964,12 @@ function HandoverLetterModal({ tablets, hospitals, staff, handoverOfficers = [],
   ].filter(Boolean);
   const typesText = includedTypeLabels.length <= 1 ? includedTypeLabels[0] || "Item(s)" : includedTypeLabels.slice(0, -1).join(", ") + " and " + includedTypeLabels[includedTypeLabels.length - 1];
   const subjectText = `Handing-Over of ${numWord(totalHandoverCount)} (${pad2(totalHandoverCount)}) ${typesText} for Data Entry / Screening under "Prime Minister Programme for the Elimination of Hepatitis C Infection".`;
-  function handleConfirm() {
+  const committedRef = useRef(false);
+  const [committed, setCommitted] = useState(false);
+  function commit() {
+    if (committedRef.current) return void 0;
+    committedRef.current = true;
+    setCommitted(true);
     onConfirm({
       refNo,
       letterDate,
@@ -2981,6 +2986,10 @@ function HandoverLetterModal({ tablets, hospitals, staff, handoverOfficers = [],
       kitRows: kitRows.filter((r) => r.itemId && Number(r.boxes) > 0),
       issuingWarehouseId
     });
+    return void 0;
+  }
+  function handleConfirm() {
+    commit();
     onClose();
   }
   return /* @__PURE__ */ jsxs(Modal, { title: step === "form" ? "Generate handover letter" : "Handover letter preview", onClose, width: "max-w-3xl", children: [
@@ -3254,20 +3263,28 @@ function HandoverLetterModal({ tablets, hospitals, staff, handoverOfficers = [],
           ] })
         ] })
       ] }),
+      committed && /* @__PURE__ */ jsxs("div", { className: "no-print mt-3 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800", children: [
+        "Handover recorded - the devices are now marked Assigned to ",
+        hospital?.name || "the hospital",
+        " and the letter is saved in the register."
+      ] }),
       /* @__PURE__ */ jsxs("div", { className: "no-print mt-4 flex justify-between gap-2", children: [
-        /* @__PURE__ */ jsxs(Btn, { onClick: () => setStep("form"), children: [
+        /* @__PURE__ */ jsxs(Btn, { disabled: committed, title: committed ? "Handover already recorded - cannot edit" : void 0, onClick: () => setStep("form"), children: [
           /* @__PURE__ */ jsx(ArrowLeft, { size: 15 }),
           " Back to form"
         ] }),
         /* @__PURE__ */ jsxs("div", { className: "flex flex-wrap justify-end gap-2", children: [
-          /* @__PURE__ */ jsxs(Btn, { onClick: () => window.print(), children: [
+          /* @__PURE__ */ jsxs(Btn, { onClick: () => {
+            commit();
+            window.print();
+          }, children: [
             /* @__PURE__ */ jsx(Printer, { size: 15 }),
             " Print"
           ] }),
           /* @__PURE__ */ jsxs(
             Btn,
             {
-              onClick: () => downloadLetterWord(
+              onClick: () => commit() || downloadLetterWord(
                 buildLetterHTML({ refNo, letterDate, hospitalName: hospital?.name || "", hospitalLocation: hospital?.location || "", handingOverName, handingOverDesignation, takenOverName, takenOverDesignation, takenOverContact, focalPerson, rows, tablets, barcodeRows: barcodeRows.filter((r) => r.serialNumber.trim()), kitRows: kitRows.filter((r) => r.itemId && Number(r.boxes) > 0), items }),
                 `Handover-Letter-${(refNo || todayISO()).replace(/[^\w-]+/g, "_")}.doc`
               ),
@@ -3280,7 +3297,7 @@ function HandoverLetterModal({ tablets, hospitals, staff, handoverOfficers = [],
           /* @__PURE__ */ jsxs(
             Btn,
             {
-              onClick: () => downloadLetterHTML(
+              onClick: () => commit() || downloadLetterHTML(
                 buildLetterHTML({ refNo, letterDate, hospitalName: hospital?.name || "", hospitalLocation: hospital?.location || "", handingOverName, handingOverDesignation, takenOverName, takenOverDesignation, takenOverContact, focalPerson, rows, tablets, barcodeRows: barcodeRows.filter((r) => r.serialNumber.trim()), kitRows: kitRows.filter((r) => r.itemId && Number(r.boxes) > 0), items }),
                 `Handover-Letter-${(refNo || todayISO()).replace(/[^\w-]+/g, "_")}.html`
               ),
@@ -3292,7 +3309,8 @@ function HandoverLetterModal({ tablets, hospitals, staff, handoverOfficers = [],
           ),
           /* @__PURE__ */ jsxs(Btn, { variant: "primary", onClick: handleConfirm, children: [
             /* @__PURE__ */ jsx(Send, { size: 15 }),
-            " Confirm handover"
+            " ",
+            committed ? "Done" : "Confirm handover"
           ] })
         ] })
       ] }),
