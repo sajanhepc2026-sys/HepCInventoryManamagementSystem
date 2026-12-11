@@ -1,8 +1,8 @@
-// ../../../mnt/user-data/outputs/netlify-deploy/src/entry.jsx
+// src/entry.jsx
 import React from "react";
 import { createRoot } from "react-dom/client";
 
-// ../../../mnt/user-data/outputs/netlify-deploy/src/App.jsx
+// src/App.jsx
 import { useState, useEffect, useMemo, useCallback, useRef, Fragment } from "react";
 import * as XLSX from "xlsx";
 import {
@@ -40,7 +40,8 @@ import {
   Menu,
   MessageSquare,
   Tag,
-  Check
+  Check,
+  Camera
 } from "lucide-react";
 import {
   BarChart,
@@ -129,7 +130,20 @@ var DEFAULT_DATA = {
   barcodeRolls: [],
   letters: [],
   dismissedLetterKeys: [],
-  staff: []
+  staff: [],
+  warehouseTypes: [...WAREHOUSE_TYPES],
+  staffFields: [
+    { id: "sf-name", key: "name", label: "Full name", type: "text", required: true, showInTable: true, locked: true },
+    { id: "sf-phone", key: "phone", label: "Phone number", type: "phone", required: false, showInTable: true, unique: true },
+    { id: "sf-designation", key: "designation", label: "Designation", type: "select", source: "designations", required: true, showInTable: true },
+    { id: "sf-department", key: "department", label: "Department", type: "select", source: "departments", required: false, showInTable: true },
+    { id: "sf-hospital", key: "hospitalId", label: "Hospital", type: "select", source: "hospitals", required: true, showInTable: true, locked: true }
+  ],
+  hospitalFields: [
+    { id: "hf-name", key: "name", label: "Name", type: "text", required: true, showInTable: true, locked: true, unique: true },
+    { id: "hf-type", key: "type", label: "Type", type: "select", source: "warehouseTypes", required: true, showInTable: true, locked: true },
+    { id: "hf-location", key: "location", label: "Location / city", type: "text", required: false, showInTable: true }
+  ]
 };
 var uid = (p = "id") => `${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 var todayISO = () => (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
@@ -182,6 +196,213 @@ function Highlight({ text, query }) {
     (part, i) => i % 2 === 1 ? /* @__PURE__ */ jsx("mark", { className: "rounded bg-amber-200 px-0.5 text-slate-900", children: part }, i) : /* @__PURE__ */ jsx(Fragment, { children: part }, i)
   ) });
 }
+var isDigitQuery = (q) => /^\d{1,6}$/.test((q || "").trim());
+var endsWithDigits = (t, q) => String(t.serialNumber || "").trim().endsWith(q.trim());
+var statusTone = (s) => s === "Assigned" ? "blue" : s === "In Stock" ? "green" : s === "Damaged" || s === "Lost" ? "red" : "amber";
+function SerialText({ value, query }) {
+  const s = String(value || "");
+  const q = (query || "").trim();
+  if (isDigitQuery(q) && s.endsWith(q)) {
+    return /* @__PURE__ */ jsxs(Fragment2, { children: [
+      /* @__PURE__ */ jsx("span", { className: "text-slate-400", children: s.slice(0, -q.length) }),
+      /* @__PURE__ */ jsx("mark", { className: "rounded bg-amber-200 px-0.5 font-bold text-slate-900", children: q })
+    ] });
+  }
+  if (q) return /* @__PURE__ */ jsx(Highlight, { text: s, query: q });
+  if (s.length > 4) return /* @__PURE__ */ jsxs(Fragment2, { children: [
+    /* @__PURE__ */ jsx("span", { className: "text-slate-400", children: s.slice(0, -4) }),
+    /* @__PURE__ */ jsx("span", { className: "font-bold", children: s.slice(-4) })
+  ] });
+  return /* @__PURE__ */ jsx(Fragment2, { children: s });
+}
+var normSerial = (s) => String(s ?? "").toLowerCase().replace(/[\s\-]+/g, "");
+var normText = (s) => String(s ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+var findTabletDup = (tablets, serial, exceptId) => {
+  const k = normSerial(serial);
+  if (!k) return null;
+  return tablets.find((t) => t.id !== exceptId && normSerial(t.serialNumber) === k) || null;
+};
+var luhnOk = (d) => {
+  let sum = 0;
+  for (let i = 0; i < d.length; i++) {
+    let n = Number(d[d.length - 1 - i]);
+    if (i % 2 === 1) {
+      n *= 2;
+      if (n > 9) n -= 9;
+    }
+    sum += n;
+  }
+  return sum % 10 === 0;
+};
+function extractImeis(text) {
+  const cands = [];
+  const push = (v) => {
+    if (v.length >= 14 && v.length <= 16 && !cands.some((c) => c.value === v)) cands.push({ value: v, valid: v.length === 15 && luhnOk(v) });
+  };
+  String(text || "").split(/\r?\n/).forEach((line) => {
+    (line.match(/\d[\d \-]{11,}\d/g) || []).forEach((m) => {
+      const d = m.replace(/\D/g, "");
+      if (d.length === 30) {
+        push(d.slice(0, 15));
+        push(d.slice(15));
+      } else push(d);
+    });
+  });
+  return cands.sort((a, b) => Number(b.valid) - Number(a.valid));
+}
+async function prepImage(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => {
+      const i = new window.Image();
+      i.onload = () => res(i);
+      i.onerror = () => rej(new Error("Could not open this image."));
+      i.src = url;
+    });
+    const scale = Math.min(1, 1800 / Math.max(img.width, img.height));
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(img.width * scale));
+    c.height = Math.max(1, Math.round(img.height * scale));
+    const ctx = c.getContext("2d");
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    const im = ctx.getImageData(0, 0, c.width, c.height);
+    const px = im.data;
+    let lo = 255, hi = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      const g = px[i] * 0.3 + px[i + 1] * 0.59 + px[i + 2] * 0.11;
+      px[i] = g;
+      if (g < lo) lo = g;
+      if (g > hi) hi = g;
+    }
+    const span = Math.max(1, hi - lo);
+    for (let i = 0; i < px.length; i += 4) {
+      const g = (px[i] - lo) * 255 / span;
+      px[i] = px[i + 1] = px[i + 2] = g;
+    }
+    ctx.putImageData(im, 0, 0);
+    return c;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+var tesseractPromise = null;
+function loadTesseract() {
+  if (window.Tesseract) return Promise.resolve(window.Tesseract);
+  if (!tesseractPromise) {
+    tesseractPromise = new Promise((res, rej) => {
+      const s = document.createElement("script");
+      s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
+      s.onload = () => res(window.Tesseract);
+      s.onerror = () => {
+        tesseractPromise = null;
+        rej(new Error("Text-reading engine could not load - check your internet connection, or type the IMEI manually."));
+      };
+      document.head.appendChild(s);
+    });
+  }
+  return tesseractPromise;
+}
+async function readImeisFromImage(file, onProgress) {
+  const canvas = await prepImage(file);
+  let found = [];
+  if ("BarcodeDetector" in window) {
+    try {
+      const codes = await new window.BarcodeDetector().detect(canvas);
+      codes.forEach((c) => extractImeis(c.rawValue).forEach((x) => {
+        if (!found.some((f) => f.value === x.value)) found.push(x);
+      }));
+    } catch (e) {
+    }
+  }
+  if (!found.length) {
+    const T = await loadTesseract();
+    const worker = await T.createWorker("eng", 1, { logger: (m) => {
+      if (m.status === "recognizing text") onProgress && onProgress(Math.round(m.progress * 100));
+    } });
+    try {
+      await worker.setParameters({ tessedit_char_whitelist: "0123456789 -:/", tessedit_pageseg_mode: "11" });
+      const r = await worker.recognize(canvas);
+      found = extractImeis(r.data.text);
+    } finally {
+      await worker.terminate();
+    }
+  }
+  return found;
+}
+function ImeiInput({ label = "IMEI / Serial number", value, onChange, tablets = [], exceptId, allowExisting = false }) {
+  const camRef = useRef(null);
+  const fileRef = useRef(null);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState(null);
+  const [msg, setMsg] = useState(null);
+  const [choices, setChoices] = useState([]);
+  const dup = findTabletDup(tablets, value, exceptId);
+  async function handleFile(e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    setBusy(true);
+    setMsg(null);
+    setChoices([]);
+    setProgress(0);
+    try {
+      const found = await readImeisFromImage(file, setProgress);
+      if (found.length === 0) {
+        setMsg({ tone: "warn", text: "Could not find an IMEI in this photo. Retake it closer, flat and well lit - or type the number." });
+      } else {
+        onChange(found[0].value);
+        if (found.length > 1) {
+          setChoices(found);
+          setMsg({ tone: "ok", text: "More than one number found - tap the correct one." });
+        } else setMsg(found[0].valid ? { tone: "ok", text: "IMEI read from photo - please confirm the digits." } : { tone: "warn", text: "Read from photo, but it does not look like a valid 15-digit IMEI - please check every digit." });
+      }
+    } catch (err) {
+      setMsg({ tone: "warn", text: err && err.message || "Could not read the photo." });
+    } finally {
+      setBusy(false);
+      setProgress(null);
+    }
+  }
+  return /* @__PURE__ */ jsxs("div", { className: "flex flex-col gap-1.5 text-sm", children: [
+    /* @__PURE__ */ jsxs("span", { className: "font-medium text-slate-700", children: [
+      label,
+      " ",
+      /* @__PURE__ */ jsx("span", { className: "text-red-500", children: "*" })
+    ] }),
+    /* @__PURE__ */ jsx(TextInput, { value, onChange: (e) => onChange(e.target.value), placeholder: "Type, or use camera / photo", className: "font-mono" }),
+    /* @__PURE__ */ jsxs("div", { className: "flex flex-wrap gap-2", children: [
+      /* @__PURE__ */ jsxs(Btn, { type: "button", disabled: busy, className: "py-2.5", onClick: () => camRef.current && camRef.current.click(), children: [
+        /* @__PURE__ */ jsx(Camera, { size: 16 }),
+        " Scan with camera"
+      ] }),
+      /* @__PURE__ */ jsxs(Btn, { type: "button", disabled: busy, className: "py-2.5", onClick: () => fileRef.current && fileRef.current.click(), children: [
+        /* @__PURE__ */ jsx(Upload, { size: 16 }),
+        " Upload photo"
+      ] }),
+      /* @__PURE__ */ jsx("input", { ref: camRef, type: "file", accept: "image/*", capture: "environment", className: "hidden", onChange: handleFile }),
+      /* @__PURE__ */ jsx("input", { ref: fileRef, type: "file", accept: "image/*", className: "hidden", onChange: handleFile })
+    ] }),
+    busy && /* @__PURE__ */ jsxs("p", { className: "flex items-center gap-1.5 text-xs text-slate-500", children: [
+      /* @__PURE__ */ jsx(Loader2, { size: 13, className: "animate-spin" }),
+      " Reading IMEI from photo",
+      progress ? ` ${progress}%` : "..."
+    ] }),
+    msg && /* @__PURE__ */ jsx("p", { className: cx("text-xs", msg.tone === "ok" ? "text-emerald-700" : "text-amber-700"), children: msg.text }),
+    choices.length > 1 && /* @__PURE__ */ jsx("div", { className: "flex flex-wrap gap-1.5", children: choices.map((c) => /* @__PURE__ */ jsxs("button", { type: "button", onClick: () => onChange(c.value), className: cx("rounded-full border px-2.5 py-1 font-mono text-xs", value === c.value ? "border-slate-900 bg-slate-900 text-white" : "border-slate-300 text-slate-700"), children: [
+      c.value,
+      c.valid ? " \u2713" : ""
+    ] }, c.value)) }),
+    dup && (allowExisting ? /* @__PURE__ */ jsxs("p", { className: "text-xs text-blue-600", children: [
+      "This IMEI is already registered (",
+      dup.status,
+      ") - saving will update that device, not create a duplicate."
+    ] }) : /* @__PURE__ */ jsxs("p", { className: "text-xs font-medium text-red-600", children: [
+      "Duplicate: this IMEI/serial is already registered (",
+      dup.status,
+      "). Duplicates are not allowed."
+    ] }))
+  ] });
+}
 var TAG_PRESETS = ["Faulty", "Needs repair", "Screen damage", "Battery issue", "Missing charger", "Verified", "Follow up"];
 var sameTag = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 var mergeTags = (existing = [], incoming = []) => {
@@ -212,7 +433,7 @@ function Field({ label, children, required, className = "" }) {
     children
   ] });
 }
-var inputCls = "w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20 focus:border-slate-400 bg-white";
+var inputCls = "w-full rounded-md border border-slate-300 px-3 py-2 text-base sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20 focus:border-slate-400 bg-white";
 function TextInput(props) {
   return /* @__PURE__ */ jsx("input", { ...props, className: cx(inputCls, props.className) });
 }
@@ -266,6 +487,9 @@ function ConfigList({ label, items, onAdd, onEdit, onDelete, extraFields }) {
   const [editingId, setEditingId] = useState(null);
   const [editDraft, setEditDraft] = useState(null);
   const [justAddedId, setJustAddedId] = useState(null);
+  const [dupError, setDupError] = useState("");
+  const nameOf = (x) => normText(typeof x === "string" ? x : x && x.name || "");
+  const isDup = (draftVal, exceptItem) => !!nameOf(draftVal) && items.some((it) => it !== exceptItem && nameOf(it) === nameOf(draftVal));
   useEffect(() => {
     if (!justAddedId) return;
     const t = setTimeout(() => setJustAddedId(null), 1800);
@@ -288,6 +512,7 @@ function ConfigList({ label, items, onAdd, onEdit, onDelete, extraFields }) {
         " Add"
       ] })
     ] }),
+    dupError && /* @__PURE__ */ jsx("p", { className: "mb-2 text-xs font-medium text-red-600", children: dupError }),
     /* @__PURE__ */ jsxs("div", { className: "flex flex-col gap-1.5 max-h-64 overflow-y-auto pr-1", children: [
       items.length === 0 && /* @__PURE__ */ jsx("p", { className: "text-xs text-slate-400 py-2", children: "No entries yet - add your first one above." }),
       items.map((it) => {
@@ -298,6 +523,11 @@ function ConfigList({ label, items, onAdd, onEdit, onDelete, extraFields }) {
           isEditing ? /* @__PURE__ */ jsx("div", { className: "flex flex-1 gap-2", children: extraFields ? extraFields.render(editDraft, setEditDraft) : /* @__PURE__ */ jsx(TextInput, { value: editDraft, onChange: (e) => setEditDraft(e.target.value), className: "py-1" }) }) : /* @__PURE__ */ jsx("span", { className: "text-slate-700", children: extraFields ? extraFields.display(it) : it }),
           /* @__PURE__ */ jsx("div", { className: "flex shrink-0 gap-1", children: isEditing ? /* @__PURE__ */ jsxs(Fragment2, { children: [
             /* @__PURE__ */ jsx(Btn, { type: "button", variant: "ghost", className: "px-2 py-1", onClick: () => {
+              if (isDup(editDraft, it)) {
+                setDupError(`"${typeof editDraft === "string" ? editDraft : editDraft.name}" already exists - duplicates are not allowed.`);
+                return;
+              }
+              setDupError("");
               onEdit(id, editDraft);
               setEditingId(null);
             }, children: "Save" }),
@@ -316,12 +546,22 @@ function ConfigList({ label, items, onAdd, onEdit, onDelete, extraFields }) {
   function submit() {
     if (extraFields) {
       if (!extraFields.valid(draft)) return;
+      if (isDup(draft)) {
+        setDupError(`"${draft.name}" already exists - duplicates are not allowed.`);
+        return;
+      }
+      setDupError("");
       const newId = onAdd(draft);
       setJustAddedId(newId ?? null);
       setDraft(extraFields.initial);
     } else {
       const value = draft.trim();
       if (!value) return;
+      if (isDup(value)) {
+        setDupError(`"${value}" already exists - duplicates are not allowed.`);
+        return;
+      }
+      setDupError("");
       onAdd(value);
       setJustAddedId(value);
       setDraft("");
@@ -391,10 +631,7 @@ function App() {
       " Loading inventory system..."
     ] });
   }
-  return /* @__PURE__ */ jsxs("div", { className: "app-shell-embedded relative flex w-full min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-50 text-slate-900 md:flex-row", children: [
-    /* @__PURE__ */ jsx("style", { children: `
-        .app-shell-embedded { height: 85vh; height: 85dvh; min-height: 640px; }
-      ` }),
+  return /* @__PURE__ */ jsxs("div", { className: "app-shell relative flex w-full min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-50 text-slate-900 md:flex-row", children: [
     /* @__PURE__ */ jsxs("div", { className: "flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3 md:hidden", children: [
       /* @__PURE__ */ jsxs("div", { className: "flex items-center gap-2", children: [
         /* @__PURE__ */ jsx("div", { className: "flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-white", children: /* @__PURE__ */ jsx(Boxes, { size: 16 }) }),
@@ -746,7 +983,7 @@ function InventoryTab({ data, update }) {
         ] }, it.id);
       }) })
     ] }) }),
-    showForm && /* @__PURE__ */ jsx(ItemFormModal, { item: editingItem, categories: data.categories, units: data.units, hospitals: data.hospitals, stockLevels: data.stockLevels, onSave: saveItem, onClose: () => {
+    showForm && /* @__PURE__ */ jsx(ItemFormModal, { item: editingItem, items: data.items, categories: data.categories, units: data.units, hospitals: data.hospitals, stockLevels: data.stockLevels, onSave: saveItem, onClose: () => {
       setShowForm(false);
       setEditingItem(null);
     } }),
@@ -764,7 +1001,7 @@ function InventoryTab({ data, update }) {
     )
   ] });
 }
-function ItemFormModal({ item, categories, units, hospitals, stockLevels, onSave, onClose }) {
+function ItemFormModal({ item, items = [], categories, units, hospitals, stockLevels, onSave, onClose }) {
   const [form, setForm] = useState(item || {
     id: uid("item"),
     sku: "",
@@ -781,6 +1018,24 @@ function ItemFormModal({ item, categories, units, hospitals, stockLevels, onSave
   const [showAdvanced, setShowAdvanced] = useState(false);
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const isNew = !item;
+  const itemDupes = (() => {
+    const out = [];
+    const others = items.filter((i) => i.id !== form.id);
+    const same = (a, b) => normText(a) && normText(a) === normText(b);
+    const code = others.find((i) => same(i.itemCode, form.itemCode) || same(i.sku, form.itemCode));
+    if (code) out.push(`Item code "${form.itemCode}" is already used by "${code.name}".`);
+    if (form.sku) {
+      const s = others.find((i) => same(i.sku, form.sku) || same(i.itemCode, form.sku));
+      if (s) out.push(`SKU "${form.sku}" is already used by "${s.name}".`);
+    }
+    if (form.serialNumber) {
+      const s = others.find((i) => same(i.serialNumber, form.serialNumber));
+      if (s) out.push(`Serial number "${form.serialNumber}" is already used by "${s.name}".`);
+    }
+    const n = others.find((i) => same(i.name, form.name) && i.categoryId === form.categoryId);
+    if (n) out.push(`An item named "${form.name}" already exists in this category.`);
+    return out;
+  })();
   const [stockEdits, setStockEdits] = useState(() => {
     if (isNew) return {};
     const map = {};
@@ -833,13 +1088,14 @@ function ItemFormModal({ item, categories, units, hospitals, stockLevels, onSave
       /* @__PURE__ */ jsx(Field, { label: "Minimum stock threshold", children: /* @__PURE__ */ jsx(TextInput, { type: "number", min: 0, value: form.minThreshold, onChange: (e) => setForm((f) => ({ ...f, minThreshold: Number(e.target.value) })) }) }),
       /* @__PURE__ */ jsx(Field, { label: "Image URL", children: /* @__PURE__ */ jsx(TextInput, { value: form.image, onChange: set("image"), placeholder: "https://..." }) })
     ] }),
+    itemDupes.length > 0 && /* @__PURE__ */ jsx("div", { className: "mt-3 rounded-md bg-red-50 px-3 py-2 text-xs font-medium text-red-700", children: itemDupes.map((m) => /* @__PURE__ */ jsx("p", { children: m }, m)) }),
     /* @__PURE__ */ jsxs("div", { className: "mt-5 flex justify-end gap-2", children: [
       /* @__PURE__ */ jsx(Btn, { onClick: onClose, children: "Cancel" }),
       /* @__PURE__ */ jsx(
         Btn,
         {
           variant: "primary",
-          disabled: !form.name || !form.itemCode || !form.categoryId,
+          disabled: !form.name || !form.itemCode || !form.categoryId || itemDupes.length > 0,
           onClick: () => onSave(
             { ...form, sku: form.sku || form.itemCode },
             isNew && openingQty > 0 ? { qty: openingQty, warehouseId: openingWarehouseId } : null,
@@ -920,10 +1176,164 @@ function TransactionsTab({ data }) {
     ] }) })
   ] });
 }
+var FIELD_TYPES = [
+  { id: "text", label: "Text" },
+  { id: "phone", label: "Phone number" },
+  { id: "number", label: "Number" },
+  { id: "date", label: "Date" },
+  { id: "textarea", label: "Long text" },
+  { id: "select", label: "Dropdown list" }
+];
+var OPTION_SOURCES = {
+  designations: "Designations list",
+  departments: "Departments list",
+  hospitals: "Hospitals & warehouses",
+  warehouseTypes: "Hospital / warehouse types",
+  custom: "Custom list (type your own options)"
+};
+function fieldOptions(field, data) {
+  if (field.source === "hospitals") return data.hospitals.map((h) => ({ value: h.id, label: h.name }));
+  if (field.source === "custom") return (field.options || []).map((o) => ({ value: o, label: o }));
+  return (data[field.source] || []).map((o) => ({ value: o, label: o }));
+}
+function fieldDisplay(field, record, data) {
+  const v = record[field.key];
+  if (v === void 0 || v === null || v === "") return "-";
+  if (field.type === "select" && field.source === "hospitals") return data.hospitals.find((h) => h.id === v)?.name || "-";
+  return String(v);
+}
+function initialRecord(fields, data, base) {
+  const rec = { ...base };
+  fields.forEach((f) => {
+    if (rec[f.key] === void 0) rec[f.key] = f.type === "select" && f.required ? fieldOptions(f, data)[0]?.value ?? "" : "";
+  });
+  return rec;
+}
+var missingRequired = (fields, form) => fields.some((f) => f.required && String(form[f.key] ?? "").trim() === "");
+function DynamicFields({ fields, form, setForm, data, errors = {} }) {
+  return /* @__PURE__ */ jsx("div", { className: "grid grid-cols-1 gap-3 sm:grid-cols-2", children: fields.map((f) => {
+    const val = form[f.key] ?? "";
+    const on = (e) => setForm((prev) => ({ ...prev, [f.key]: e.target.value }));
+    return /* @__PURE__ */ jsxs(Field, { label: f.label, required: f.required, className: f.type === "textarea" ? "sm:col-span-2" : "", children: [
+      f.type === "select" ? /* @__PURE__ */ jsxs(Select, { value: val, onChange: on, children: [
+        /* @__PURE__ */ jsx("option", { value: "", children: "Select..." }),
+        fieldOptions(f, data).map((o) => /* @__PURE__ */ jsx("option", { value: o.value, children: o.label }, o.value))
+      ] }) : f.type === "textarea" ? /* @__PURE__ */ jsx(TextArea, { rows: 2, value: val, onChange: on }) : /* @__PURE__ */ jsx(
+        TextInput,
+        {
+          type: f.type === "phone" ? "tel" : f.type === "number" ? "number" : f.type === "date" ? "date" : "text",
+          inputMode: f.type === "phone" ? "tel" : void 0,
+          placeholder: f.type === "phone" ? "03XX-XXXXXXX" : "",
+          value: val,
+          onChange: on
+        }
+      ),
+      errors[f.key] && /* @__PURE__ */ jsx("p", { className: "text-xs font-medium text-red-600", children: errors[f.key] })
+    ] }, f.id);
+  }) });
+}
+function FieldBuilder({ title, description, fields, onChange, sources }) {
+  const [confirmId, setConfirmId] = useState(null);
+  const set = (id, patch) => onChange(fields.map((f) => f.id === id ? { ...f, ...patch } : f));
+  const move = (i, d) => {
+    const j = i + d;
+    if (j < 0 || j >= fields.length) return;
+    const a = [...fields];
+    [a[i], a[j]] = [a[j], a[i]];
+    onChange(a);
+  };
+  const add = () => onChange([...fields, { id: uid("fld"), key: `cf_${Date.now().toString(36)}`, label: "New field", type: "text", required: false, showInTable: false }]);
+  return /* @__PURE__ */ jsxs("div", { className: "rounded-lg border border-slate-200 bg-white p-4", children: [
+    /* @__PURE__ */ jsxs("div", { className: "mb-3 flex flex-wrap items-start justify-between gap-2", children: [
+      /* @__PURE__ */ jsxs("div", { children: [
+        /* @__PURE__ */ jsxs("h4", { className: "text-sm font-semibold text-slate-800", children: [
+          title,
+          " ",
+          /* @__PURE__ */ jsxs("span", { className: "font-normal text-slate-400", children: [
+            "(",
+            fields.length,
+            ")"
+          ] })
+        ] }),
+        /* @__PURE__ */ jsx("p", { className: "text-xs text-slate-400", children: description })
+      ] }),
+      /* @__PURE__ */ jsxs(Btn, { type: "button", variant: "primary", onClick: add, children: [
+        /* @__PURE__ */ jsx(Plus, { size: 15 }),
+        " Add field"
+      ] })
+    ] }),
+    /* @__PURE__ */ jsx("div", { className: "flex flex-col gap-2", children: fields.map((f, i) => /* @__PURE__ */ jsxs("div", { className: "rounded-md border border-slate-200 bg-slate-50 p-3", children: [
+      /* @__PURE__ */ jsxs("div", { className: "grid grid-cols-1 gap-2 sm:grid-cols-[2fr_1fr]", children: [
+        /* @__PURE__ */ jsx(Field, { label: "Field label", children: /* @__PURE__ */ jsx(TextInput, { value: f.label, onChange: (e) => set(f.id, { label: e.target.value }) }) }),
+        /* @__PURE__ */ jsx(Field, { label: "Field type", children: /* @__PURE__ */ jsx(Select, { value: f.type, disabled: f.locked && f.type === "select", onChange: (e) => set(f.id, { type: e.target.value, source: e.target.value === "select" ? f.source || sources[0] : void 0 }), children: FIELD_TYPES.filter((ft) => !f.locked || ft.id === f.type).map((ft) => /* @__PURE__ */ jsx("option", { value: ft.id, children: ft.label }, ft.id)) }) })
+      ] }),
+      f.type === "select" && !f.locked && /* @__PURE__ */ jsxs("div", { className: "mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2", children: [
+        /* @__PURE__ */ jsx(Field, { label: "Dropdown options come from", children: /* @__PURE__ */ jsx(Select, { value: f.source || sources[0], onChange: (e) => set(f.id, { source: e.target.value }), children: sources.map((s) => /* @__PURE__ */ jsx("option", { value: s, children: OPTION_SOURCES[s] }, s)) }) }),
+        f.source === "custom" && /* @__PURE__ */ jsx(Field, { label: "Options (comma separated)", children: /* @__PURE__ */ jsx(TextInput, { value: (f.options || []).join(", "), onChange: (e) => set(f.id, { options: e.target.value.split(",").map((x) => x.trim()).filter(Boolean) }) }) })
+      ] }),
+      /* @__PURE__ */ jsxs("div", { className: "mt-2 flex flex-wrap items-center justify-between gap-2", children: [
+        /* @__PURE__ */ jsxs("div", { className: "flex flex-wrap items-center gap-4 text-sm text-slate-700", children: [
+          /* @__PURE__ */ jsxs("label", { className: "flex items-center gap-1.5", children: [
+            /* @__PURE__ */ jsx("input", { type: "checkbox", className: "h-4 w-4", checked: !!f.required, disabled: f.locked, onChange: (e) => set(f.id, { required: e.target.checked }) }),
+            " Required"
+          ] }),
+          /* @__PURE__ */ jsxs("label", { className: "flex items-center gap-1.5", children: [
+            /* @__PURE__ */ jsx("input", { type: "checkbox", className: "h-4 w-4", checked: !!f.showInTable, onChange: (e) => set(f.id, { showInTable: e.target.checked }) }),
+            " Show in list"
+          ] }),
+          /* @__PURE__ */ jsxs("label", { className: "flex items-center gap-1.5", children: [
+            /* @__PURE__ */ jsx("input", { type: "checkbox", className: "h-4 w-4", checked: fieldIsUnique(f), onChange: (e) => set(f.id, { unique: e.target.checked }) }),
+            " No duplicates"
+          ] }),
+          f.locked && /* @__PURE__ */ jsx("span", { className: "text-[11px] text-slate-400", children: "Core field - can be renamed but not removed" })
+        ] }),
+        /* @__PURE__ */ jsxs("div", { className: "flex gap-1", children: [
+          /* @__PURE__ */ jsx("button", { type: "button", disabled: i === 0, onClick: () => move(i, -1), className: "rounded p-1.5 text-slate-500 hover:bg-slate-200 disabled:opacity-30", "aria-label": "Move up", children: /* @__PURE__ */ jsx(ChevronDown, { size: 15, className: "rotate-180" }) }),
+          /* @__PURE__ */ jsx("button", { type: "button", disabled: i === fields.length - 1, onClick: () => move(i, 1), className: "rounded p-1.5 text-slate-500 hover:bg-slate-200 disabled:opacity-30", "aria-label": "Move down", children: /* @__PURE__ */ jsx(ChevronDown, { size: 15 }) }),
+          /* @__PURE__ */ jsx("button", { type: "button", disabled: f.locked, onClick: () => setConfirmId(f.id), className: "rounded p-1.5 text-slate-400 hover:bg-red-100 hover:text-red-600 disabled:opacity-30", "aria-label": "Delete field", children: /* @__PURE__ */ jsx(Trash2, { size: 15 }) })
+        ] })
+      ] })
+    ] }, f.id)) }),
+    confirmId && /* @__PURE__ */ jsx(
+      ConfirmDialog,
+      {
+        message: "Remove this field from the form? Values already saved stay in the database but will no longer be shown.",
+        confirmLabel: "Remove field",
+        onCancel: () => setConfirmId(null),
+        onConfirm: () => {
+          onChange(fields.filter((f) => f.id !== confirmId));
+          setConfirmId(null);
+        }
+      }
+    )
+  ] });
+}
+var DEFAULT_UNIQUE_IDS = /* @__PURE__ */ new Set(["sf-phone", "hf-name"]);
+var fieldIsUnique = (f) => f.unique !== void 0 ? !!f.unique : DEFAULT_UNIQUE_IDS.has(f.id);
+function dupErrors(fields, form, records, kind) {
+  const errs = {};
+  const others = records.filter((r) => r.id !== form.id);
+  fields.forEach((f) => {
+    if (!fieldIsUnique(f)) return;
+    const key = (r) => f.type === "phone" ? String(r[f.key] ?? "").replace(/\D/g, "") : normText(r[f.key]);
+    const mine = key(form);
+    if (!mine) return;
+    const hit = others.find((r) => key(r) === mine);
+    if (hit) errs[f.key] = `${f.label} "${form[f.key]}" already exists${hit.name && f.key !== "name" ? ` (${hit.name})` : ""}. Duplicates are not allowed.`;
+  });
+  if (kind === "staff" && !errs.name && form.name && form.hospitalId && others.some((r) => normText(r.name) === normText(form.name) && r.hospitalId === form.hospitalId)) {
+    errs.name = "A staff member with this name already exists in this hospital.";
+  }
+  return errs;
+}
 function WarehousesTab({ data, update }) {
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const fields = data.hospitalFields || [];
+  const types = data.warehouseTypes || [];
+  const typeTones = ["blue", "amber", "green", "slate", "red"];
+  const extraFields = fields.filter((f) => f.key !== "name" && f.key !== "type");
   function save(w) {
     update((prev) => {
       const exists = prev.hospitals.some((h) => h.id === w.id);
@@ -936,28 +1346,34 @@ function WarehousesTab({ data, update }) {
     update((prev) => ({ ...prev, hospitals: prev.hospitals.filter((h) => h.id !== id) }));
   }
   return /* @__PURE__ */ jsxs("div", { children: [
-    /* @__PURE__ */ jsx(Toolbar, { title: "Hospitals & warehouses", subtitle: "Configure the warehouse hierarchy - Central, Regional, and Hospital level.", children: /* @__PURE__ */ jsxs(Btn, { variant: "primary", onClick: () => {
+    /* @__PURE__ */ jsx(Toolbar, { title: "Hospitals & warehouses", subtitle: "Configure locations. Form fields and location types can be changed from Admin Settings.", children: /* @__PURE__ */ jsxs(Btn, { variant: "primary", onClick: () => {
       setEditing(null);
       setShowForm(true);
     }, children: [
       /* @__PURE__ */ jsx(Plus, { size: 15 }),
       " Add location"
     ] }) }),
-    data.hospitals.length === 0 ? /* @__PURE__ */ jsx(EmptyState, { icon: Building2, title: "No warehouses or hospitals configured" }) : /* @__PURE__ */ jsx("div", { className: "grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3", children: data.hospitals.map((w) => /* @__PURE__ */ jsxs("div", { className: "rounded-lg border border-slate-200 bg-white p-4", children: [
-      /* @__PURE__ */ jsxs("div", { className: "mb-2 flex items-start justify-between", children: [
-        /* @__PURE__ */ jsx(Badge, { tone: w.type === "Central Warehouse" ? "blue" : w.type === "Regional Warehouse" ? "amber" : "green", children: w.type }),
-        /* @__PURE__ */ jsxs("div", { className: "flex gap-1", children: [
-          /* @__PURE__ */ jsx("button", { title: "Edit", className: "rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700", onClick: () => {
-            setEditing(w);
-            setShowForm(true);
-          }, children: /* @__PURE__ */ jsx(Pencil, { size: 13 }) }),
-          /* @__PURE__ */ jsx("button", { title: "Delete", className: "rounded p-1 text-slate-400 hover:bg-red-100 hover:text-red-600", onClick: () => setConfirmDeleteId(w.id), children: /* @__PURE__ */ jsx(Trash2, { size: 13 }) })
-        ] })
-      ] }),
-      /* @__PURE__ */ jsx("p", { className: "font-medium text-slate-800", children: w.name }),
-      /* @__PURE__ */ jsx("p", { className: "text-xs text-slate-400", children: w.location })
-    ] }, w.id)) }),
-    showForm && /* @__PURE__ */ jsx(WarehouseFormModal, { warehouse: editing, onSave: save, onClose: () => {
+    data.hospitals.length === 0 ? /* @__PURE__ */ jsx(EmptyState, { icon: Building2, title: "No warehouses or hospitals configured" }) : /* @__PURE__ */ jsx("div", { className: "grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3", children: data.hospitals.map((w) => {
+      const ti = types.indexOf(w.type);
+      return /* @__PURE__ */ jsxs("div", { className: "rounded-lg border border-slate-200 bg-white p-4", children: [
+        /* @__PURE__ */ jsxs("div", { className: "mb-2 flex items-start justify-between", children: [
+          /* @__PURE__ */ jsx(Badge, { tone: typeTones[(ti < 0 ? 3 : ti) % typeTones.length], children: w.type || "-" }),
+          /* @__PURE__ */ jsxs("div", { className: "flex gap-1", children: [
+            /* @__PURE__ */ jsx("button", { title: "Edit", className: "rounded p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700", onClick: () => {
+              setEditing(w);
+              setShowForm(true);
+            }, children: /* @__PURE__ */ jsx(Pencil, { size: 14 }) }),
+            /* @__PURE__ */ jsx("button", { title: "Delete", className: "rounded p-1.5 text-slate-400 hover:bg-red-100 hover:text-red-600", onClick: () => setConfirmDeleteId(w.id), children: /* @__PURE__ */ jsx(Trash2, { size: 14 }) })
+          ] })
+        ] }),
+        /* @__PURE__ */ jsx("p", { className: "font-medium text-slate-800", children: w.name }),
+        /* @__PURE__ */ jsx("dl", { className: "mt-1 grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-xs", children: extraFields.filter((f) => w[f.key]).map((f) => /* @__PURE__ */ jsxs(Fragment, { children: [
+          /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: f.label }),
+          /* @__PURE__ */ jsx("dd", { className: "text-slate-600", children: fieldDisplay(f, w, data) })
+        ] }, f.id)) })
+      ] }, w.id);
+    }) }),
+    showForm && /* @__PURE__ */ jsx(WarehouseFormModal, { warehouse: editing, data, onSave: save, onClose: () => {
       setShowForm(false);
       setEditing(null);
     } }),
@@ -974,17 +1390,15 @@ function WarehousesTab({ data, update }) {
     )
   ] });
 }
-function WarehouseFormModal({ warehouse, onSave, onClose }) {
-  const [form, setForm] = useState(warehouse || { id: uid("wh"), name: "", type: WAREHOUSE_TYPES[0], location: "" });
+function WarehouseFormModal({ warehouse, data, onSave, onClose }) {
+  const fields = data.hospitalFields || [];
+  const [form, setForm] = useState(() => initialRecord(fields, data, warehouse || { id: uid("wh") }));
+  const errors = dupErrors(fields, form, data.hospitals, "hospital");
   return /* @__PURE__ */ jsxs(Modal, { title: warehouse ? "Edit location" : "Add warehouse / hospital", onClose, children: [
-    /* @__PURE__ */ jsxs("div", { className: "flex flex-col gap-3", children: [
-      /* @__PURE__ */ jsx(Field, { label: "Name", required: true, children: /* @__PURE__ */ jsx(TextInput, { value: form.name, onChange: (e) => setForm((f) => ({ ...f, name: e.target.value })), placeholder: "e.g. DHQ Hospital Multan" }) }),
-      /* @__PURE__ */ jsx(Field, { label: "Type", required: true, children: /* @__PURE__ */ jsx(Select, { value: form.type, onChange: (e) => setForm((f) => ({ ...f, type: e.target.value })), children: WAREHOUSE_TYPES.map((t) => /* @__PURE__ */ jsx("option", { value: t, children: t }, t)) }) }),
-      /* @__PURE__ */ jsx(Field, { label: "Location / city", children: /* @__PURE__ */ jsx(TextInput, { value: form.location, onChange: (e) => setForm((f) => ({ ...f, location: e.target.value })) }) })
-    ] }),
+    /* @__PURE__ */ jsx(DynamicFields, { fields, form, setForm, data, errors }),
     /* @__PURE__ */ jsxs("div", { className: "mt-5 flex justify-end gap-2", children: [
       /* @__PURE__ */ jsx(Btn, { onClick: onClose, children: "Cancel" }),
-      /* @__PURE__ */ jsx(Btn, { variant: "primary", disabled: !form.name, onClick: () => onSave(form), children: "Save" })
+      /* @__PURE__ */ jsx(Btn, { variant: "primary", disabled: missingRequired(fields, form) || Object.keys(errors).length > 0, onClick: () => onSave(form), children: "Save" })
     ] })
   ] });
 }
@@ -1089,7 +1503,11 @@ function TabletsTab({ data, update }) {
     if (locationFilter) list = list.filter(({ t }) => t.currentHospitalId === locationFilter);
     if (tagFilter) list = list.filter(({ t }) => (t.tags || []).some((x) => sameTag(x, tagFilter)));
     if (nadraFilter) list = list.filter(({ t }) => nadraFilter === "yes" ? !!t.nadraInstalled : !t.nadraInstalled);
-    if (search.trim()) list = list.filter(({ t }) => matchesQuery(deviceHaystack(t, data.hospitals, data.staff), search));
+    const q = search.trim();
+    if (q) {
+      const byEnd = isDigitQuery(q) ? list.filter(({ t }) => endsWithDigits(t, q)) : [];
+      list = byEnd.length ? byEnd : list.filter(({ t }) => matchesQuery(deviceHaystack(t, data.hospitals, data.staff), q));
+    }
     const created = (t) => t.createdAt ? new Date(t.createdAt).getTime() : 0;
     const lastActivity = (t) => {
       const h = t.history && t.history[0];
@@ -1157,6 +1575,7 @@ function TabletsTab({ data, update }) {
     };
     update((prev) => {
       let tablets = [...prev.tablets];
+      const seenInFile = /* @__PURE__ */ new Set();
       rows.forEach((row, idx) => {
         const rowKeys = Object.keys(row);
         const consumedKeys = /* @__PURE__ */ new Set();
@@ -1198,7 +1617,10 @@ function TabletsTab({ data, update }) {
           const val = row[k];
           if (val !== void 0 && val !== null && String(val).trim() !== "") customFields[k.trim()] = String(val).trim();
         });
-        const existingIdx = tablets.findIndex((t) => t.serialNumber.trim().toLowerCase() === imei.toLowerCase());
+        const imeiKey = normSerial(imei);
+        if (seenInFile.has(imeiKey)) warnings.push(`Row ${idx + 2}: IMEI ${imei} appears more than once in this file - merged into one device (no duplicate created).`);
+        seenInFile.add(imeiKey);
+        const existingIdx = tablets.findIndex((t) => normSerial(t.serialNumber) === imeiKey);
         const extraNote = Object.keys(customFields).length ? ` Extra columns: ${Object.entries(customFields).map(([k, v]) => `${k}=${v}`).join(", ")}.` : "";
         const historyEntry = {
           date: todayISO(),
@@ -1267,8 +1689,15 @@ function TabletsTab({ data, update }) {
   }
   function save(t) {
     const isNewDevice = !data.tablets.some((x) => x.id === t.id);
+    if (!isNewDevice) {
+      const clash = findTabletDup(data.tablets, t.serialNumber, t.id);
+      if (clash) {
+        setNotice({ tone: "warn", text: `IMEI/serial ${clash.serialNumber} already belongs to another device. Changes were NOT saved - duplicates are not allowed.` });
+        return;
+      }
+    }
     if (isNewDevice) {
-      const dup = data.tablets.find((x) => String(x.serialNumber).trim().toLowerCase() === String(t.serialNumber).trim().toLowerCase());
+      const dup = findTabletDup(data.tablets, t.serialNumber, t.id);
       if (dup) {
         setShowForm(false);
         setEditing(null);
@@ -1283,6 +1712,7 @@ function TabletsTab({ data, update }) {
     }
     update((prev) => {
       const exists = prev.tablets.some((x) => x.id === t.id);
+      if (findTabletDup(prev.tablets, t.serialNumber, t.id)) return prev;
       const history = exists ? [{ date: todayISO(), ts: nowISO(), type: "EDITED", detail: "Device details updated" }, ...t.history || []] : [{ date: todayISO(), ts: nowISO(), type: "ADDED", detail: "Device record created" }];
       return {
         ...prev,
@@ -1306,11 +1736,11 @@ function TabletsTab({ data, update }) {
         type: "TAKEOVER_SOURCE",
         detail: `Received from ${payload.source}${payload.receivedBy ? ` by ${payload.receivedBy}` : ""} into ${hospitalName(payload.warehouseId)}. Condition: ${payload.overallCondition}. Checklist passed: ${payload.checklist.filter(Boolean).length}/${payload.checklistLabels.length}.${payload.remarks ? " Remarks: " + payload.remarks : ""}`
       };
-      const existing = prev.tablets.find((t) => t.id === payload.tabletId);
+      const existing = prev.tablets.find((t) => t.id === payload.tabletId) || findTabletDup(prev.tablets, payload.serialNumber);
       if (existing) {
         return {
           ...prev,
-          tablets: prev.tablets.map((t) => t.id !== payload.tabletId ? t : {
+          tablets: prev.tablets.map((t) => t.id !== existing.id ? t : {
             ...t,
             currentHospitalId: payload.warehouseId,
             assignedStaffId: null,
@@ -1626,6 +2056,64 @@ function TabletsTab({ data, update }) {
     data.tablets.forEach((t) => (t.history || []).forEach((h) => rows.push({ ...h, tablet: t })));
     return rows.sort((a, b) => String(b.ts || b.date).localeCompare(String(a.ts || a.date)));
   }, [data.tablets]);
+  const renderExpanded = (t) => /* @__PURE__ */ jsxs("div", { className: "grid grid-cols-1 gap-5 lg:grid-cols-2", children: [
+    /* @__PURE__ */ jsx(
+      DeviceNotesPanel,
+      {
+        tablet: t,
+        tagSuggestions,
+        authorSuggestions,
+        author: commentAuthor,
+        setAuthor: setCommentAuthor,
+        onAddTag: addTagToDevice,
+        onRemoveTag: removeTagFromDevice,
+        onAddComment: addCommentToDevice,
+        onAskDeleteComment: (tabletId, commentId) => setConfirmDeleteComment({ tabletId, commentId }),
+        onTagClick: (tg) => setTagFilter(tg)
+      }
+    ),
+    /* @__PURE__ */ jsxs("div", { children: [
+      /* @__PURE__ */ jsx("p", { className: "mb-2 text-xs font-semibold uppercase text-slate-400", children: "Device details" }),
+      /* @__PURE__ */ jsxs("dl", { className: "mb-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs", children: [
+        /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: "Added to system" }),
+        /* @__PURE__ */ jsx("dd", { className: "text-slate-700", children: t.createdAt ? fmtDateTime(t.createdAt) : "Before time tracking started" }),
+        /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: "Last activity" }),
+        /* @__PURE__ */ jsx("dd", { className: "text-slate-700", children: t.history && t.history[0] ? t.history[0].ts ? fmtDateTime(t.history[0].ts) : fmtDate(t.history[0].date) : "-" }),
+        t.remarks && /* @__PURE__ */ jsxs(Fragment2, { children: [
+          /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: "Remarks" }),
+          /* @__PURE__ */ jsx("dd", { className: "text-slate-700", children: t.remarks })
+        ] })
+      ] }),
+      t.customFields && Object.keys(t.customFields).length > 0 && /* @__PURE__ */ jsxs("div", { className: "mb-3", children: [
+        /* @__PURE__ */ jsx("p", { className: "mb-1.5 text-xs font-semibold uppercase text-slate-400", children: "Additional imported fields" }),
+        /* @__PURE__ */ jsx("div", { className: "flex flex-wrap gap-1.5", children: Object.entries(t.customFields).map(([k, v]) => /* @__PURE__ */ jsxs(Badge, { tone: "slate", children: [
+          k,
+          ": ",
+          v
+        ] }, k)) })
+      ] }),
+      /* @__PURE__ */ jsx("p", { className: "mb-2 text-xs font-semibold uppercase text-slate-400", children: "Custody history" }),
+      !t.history || t.history.length === 0 ? /* @__PURE__ */ jsx("p", { className: "text-xs text-slate-400", children: "No custody events recorded yet." }) : /* @__PURE__ */ jsx("ol", { className: "flex flex-col gap-2.5", children: t.history.map((h, i) => {
+        const meta = custodyMeta(h.type);
+        const Icon = meta.icon;
+        return /* @__PURE__ */ jsxs("li", { className: "flex gap-2.5 text-xs", children: [
+          /* @__PURE__ */ jsx("span", { className: "mt-0.5 shrink-0", style: { color: meta.color }, children: /* @__PURE__ */ jsx(Icon, { size: 14 }) }),
+          /* @__PURE__ */ jsxs("div", { children: [
+            /* @__PURE__ */ jsxs("p", { children: [
+              /* @__PURE__ */ jsx("span", { className: "font-medium text-slate-700", children: meta.label }),
+              " ",
+              /* @__PURE__ */ jsxs("span", { className: "text-slate-400", title: h.ts ? `Recorded ${fmtDateTime(h.ts)}` : void 0, children: [
+                "- ",
+                fmtDate(h.date),
+                h.ts ? `, ${fmtTime(h.ts)}` : ""
+              ] })
+            ] }),
+            /* @__PURE__ */ jsx("p", { className: "text-slate-500", children: h.detail })
+          ] })
+        ] }, i);
+      }) })
+    ] })
+  ] });
   const filteredLog = allLogEntries.filter((e) => matchesQuery(`${e.tablet.serialNumber} ${e.detail} ${custodyMeta(e.type).label}`.toLowerCase(), search));
   return /* @__PURE__ */ jsxs("div", { children: [
     /* @__PURE__ */ jsxs(
@@ -1686,13 +2174,13 @@ function TabletsTab({ data, update }) {
           {
             value: search,
             onChange: (e) => setSearch(e.target.value),
-            placeholder: view === "letters" ? "Search letters: ref no., hospital, person, IMEI / serial..." : "Search IMEI / serial, model, hospital, staff, tag, comment or remarks...",
+            placeholder: view === "letters" ? "Search letters: ref no., hospital, person, IMEI / serial..." : "Search last 3-4 digits of IMEI, hospital, staff, tag, comment...",
             className: "py-2.5 pl-9 pr-9"
           }
         ),
         search && /* @__PURE__ */ jsx("button", { type: "button", onClick: () => setSearch(""), title: "Clear search", className: "absolute right-2.5 top-2.5 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700", children: /* @__PURE__ */ jsx(X, { size: 16 }) })
       ] }),
-      /* @__PURE__ */ jsx("p", { className: "mt-1 text-[11px] text-slate-400", children: 'Tip: type more than one word to narrow down - e.g. "shafe assigned" or "faulty 0343". Partial IMEI numbers work too.' }),
+      /* @__PURE__ */ jsx("p", { className: "mt-1 text-[11px] text-slate-400", children: isDigitQuery(search) && filtered.length > 0 && filtered.every((x) => endsWithDigits(x, search)) ? `Showing devices whose IMEI ends with ${search.trim()}` : 'Tip: type the last 3-4 digits of the IMEI (e.g. 4821). Multiple words narrow results, e.g. "faulty 4821".' }),
       view === "devices" && /* @__PURE__ */ jsxs(Fragment2, { children: [
         /* @__PURE__ */ jsx("div", { className: "mt-2.5 flex flex-wrap gap-1.5", children: [["", "All", data.tablets.length], ...TABLET_STATUSES.filter((st) => statusCounts[st]).map((st) => [st, st, statusCounts[st]])].map(([val, label, count]) => /* @__PURE__ */ jsxs(
           "button",
@@ -1804,137 +2292,143 @@ function TabletsTab({ data, update }) {
     ) : view === "devices" ? data.tablets.length === 0 ? /* @__PURE__ */ jsx(EmptyState, { icon: TabletIcon, title: "No devices registered", subtitle: "Use 'Takeover device' to record a device received from DHO office or another source." }) : filtered.length === 0 ? /* @__PURE__ */ jsxs("div", { className: "rounded-lg border border-slate-200 bg-white pb-6", children: [
       /* @__PURE__ */ jsx(EmptyState, { icon: Search, title: "No devices match your search or filters", subtitle: "Try fewer words, or clear the filters." }),
       /* @__PURE__ */ jsx("div", { className: "text-center", children: /* @__PURE__ */ jsx(Btn, { onClick: resetFilters, children: "Clear search & filters" }) })
-    ] }) : /* @__PURE__ */ jsx("div", { className: "overflow-x-auto rounded-lg border border-slate-200 bg-white", children: /* @__PURE__ */ jsxs("table", { className: "w-full min-w-[720px] text-sm", children: [
-      /* @__PURE__ */ jsx("thead", { className: "bg-slate-50 text-left text-xs uppercase text-slate-400", children: /* @__PURE__ */ jsxs("tr", { children: [
-        /* @__PURE__ */ jsx("th", { className: "w-6 py-2.5 pl-4" }),
-        /* @__PURE__ */ jsx("th", { className: "w-6" }),
-        /* @__PURE__ */ jsx("th", { children: "Serial number" }),
-        /* @__PURE__ */ jsx("th", { children: "Status" }),
-        /* @__PURE__ */ jsx("th", { children: "Current location" }),
-        /* @__PURE__ */ jsx("th", { children: "Assigned staff" }),
-        /* @__PURE__ */ jsx("th", { children: "NADRA app" }),
-        /* @__PURE__ */ jsx("th", { children: "Battery" }),
-        /* @__PURE__ */ jsx("th", { className: "text-right pr-4", children: "Actions" })
-      ] }) }),
-      /* @__PURE__ */ jsx("tbody", { children: filtered.map((t) => {
-        const isOpen = expanded === t.id;
-        const eligibleForHandover = t.status === "In Stock";
-        return /* @__PURE__ */ jsxs(Fragment, { children: [
-          /* @__PURE__ */ jsxs("tr", { className: cx("border-t border-slate-100 hover:bg-slate-50 transition-colors", flashId === t.id && "bg-emerald-50"), children: [
-            /* @__PURE__ */ jsx("td", { className: "pl-4", children: /* @__PURE__ */ jsx(
-              "input",
-              {
-                type: "checkbox",
-                checked: selectedForHandover.has(t.id),
-                onChange: () => toggleSelectForHandover(t.id),
-                title: eligibleForHandover ? "Select (handover / IMEI update)" : "Select (IMEI update only - not In Stock)"
-              }
-            ) }),
-            /* @__PURE__ */ jsx("td", { children: /* @__PURE__ */ jsx("button", { onClick: () => setExpanded(isOpen ? null : t.id), className: "text-slate-400 hover:text-slate-700", children: /* @__PURE__ */ jsx(ChevronDown, { size: 15, className: cx("transition-transform", isOpen && "rotate-180") }) }) }),
-            /* @__PURE__ */ jsxs("td", { className: "py-2.5 pr-2 font-medium text-slate-700", children: [
-              /* @__PURE__ */ jsxs("div", { className: "flex flex-wrap items-center gap-1.5", children: [
-                /* @__PURE__ */ jsx("span", { children: /* @__PURE__ */ jsx(Highlight, { text: t.serialNumber, query: search }) }),
-                isRecent(t.createdAt) && /* @__PURE__ */ jsx("span", { className: "rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-700", children: "New" })
+    ] }) : /* @__PURE__ */ jsxs(Fragment2, { children: [
+      /* @__PURE__ */ jsx("div", { className: "hidden md:block overflow-x-auto rounded-lg border border-slate-200 bg-white", children: /* @__PURE__ */ jsxs("table", { className: "w-full min-w-[720px] text-sm", children: [
+        /* @__PURE__ */ jsx("thead", { className: "bg-slate-50 text-left text-xs uppercase text-slate-400", children: /* @__PURE__ */ jsxs("tr", { children: [
+          /* @__PURE__ */ jsx("th", { className: "w-6 py-2.5 pl-4" }),
+          /* @__PURE__ */ jsx("th", { className: "w-6" }),
+          /* @__PURE__ */ jsx("th", { children: "Serial number" }),
+          /* @__PURE__ */ jsx("th", { children: "Status" }),
+          /* @__PURE__ */ jsx("th", { children: "Current location" }),
+          /* @__PURE__ */ jsx("th", { children: "Assigned staff" }),
+          /* @__PURE__ */ jsx("th", { children: "NADRA app" }),
+          /* @__PURE__ */ jsx("th", { children: "Battery" }),
+          /* @__PURE__ */ jsx("th", { className: "text-right pr-4", children: "Actions" })
+        ] }) }),
+        /* @__PURE__ */ jsx("tbody", { children: filtered.map((t) => {
+          const isOpen = expanded === t.id;
+          const eligibleForHandover = t.status === "In Stock";
+          return /* @__PURE__ */ jsxs(Fragment, { children: [
+            /* @__PURE__ */ jsxs("tr", { className: cx("border-t border-slate-100 hover:bg-slate-50 transition-colors", flashId === t.id && "bg-emerald-50"), children: [
+              /* @__PURE__ */ jsx("td", { className: "pl-4", children: /* @__PURE__ */ jsx(
+                "input",
+                {
+                  type: "checkbox",
+                  checked: selectedForHandover.has(t.id),
+                  onChange: () => toggleSelectForHandover(t.id),
+                  title: eligibleForHandover ? "Select (handover / IMEI update)" : "Select (IMEI update only - not In Stock)"
+                }
+              ) }),
+              /* @__PURE__ */ jsx("td", { children: /* @__PURE__ */ jsx("button", { onClick: () => setExpanded(isOpen ? null : t.id), className: "text-slate-400 hover:text-slate-700", children: /* @__PURE__ */ jsx(ChevronDown, { size: 15, className: cx("transition-transform", isOpen && "rotate-180") }) }) }),
+              /* @__PURE__ */ jsxs("td", { className: "py-2.5 pr-2 font-medium text-slate-700", children: [
+                /* @__PURE__ */ jsxs("div", { className: "flex flex-wrap items-center gap-1.5", children: [
+                  /* @__PURE__ */ jsx("span", { className: "font-mono", children: /* @__PURE__ */ jsx(SerialText, { value: t.serialNumber, query: search }) }),
+                  isRecent(t.createdAt) && /* @__PURE__ */ jsx("span", { className: "rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-700", children: "New" })
+                ] }),
+                /* @__PURE__ */ jsx("p", { className: "text-xs font-normal text-slate-400", children: /* @__PURE__ */ jsx(Highlight, { text: t.model, query: search }) }),
+                t.createdAt && /* @__PURE__ */ jsxs("p", { className: "text-[11px] font-normal text-slate-400", children: [
+                  "Added ",
+                  fmtDateTime(t.createdAt)
+                ] }),
+                ((t.tags || []).length > 0 || (t.comments || []).length > 0) && /* @__PURE__ */ jsxs("div", { className: "mt-1 flex flex-wrap items-center gap-1", children: [
+                  (t.tags || []).slice(0, 3).map((tg) => /* @__PURE__ */ jsx("button", { type: "button", onClick: () => setTagFilter(tg), title: "Show all devices with this tag", className: "rounded-full bg-blue-50 px-1.5 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100", children: tg.startsWith("@") ? tg : `#${tg}` }, tg)),
+                  (t.tags || []).length > 3 && /* @__PURE__ */ jsxs("span", { className: "text-[11px] font-normal text-slate-400", children: [
+                    "+",
+                    (t.tags || []).length - 3
+                  ] }),
+                  (t.comments || []).length > 0 && /* @__PURE__ */ jsxs("button", { type: "button", onClick: () => setExpanded(t.id), title: "Open comments", className: "inline-flex items-center gap-0.5 text-[11px] font-normal text-slate-500 hover:text-slate-800", children: [
+                    /* @__PURE__ */ jsx(MessageSquare, { size: 11 }),
+                    " ",
+                    (t.comments || []).length
+                  ] })
+                ] })
               ] }),
-              /* @__PURE__ */ jsx("p", { className: "text-xs font-normal text-slate-400", children: /* @__PURE__ */ jsx(Highlight, { text: t.model, query: search }) }),
-              t.createdAt && /* @__PURE__ */ jsxs("p", { className: "text-[11px] font-normal text-slate-400", children: [
+              /* @__PURE__ */ jsx("td", { children: /* @__PURE__ */ jsx(Badge, { tone: t.status === "Assigned" ? "blue" : t.status === "In Stock" ? "green" : t.status === "Damaged" || t.status === "Lost" ? "red" : "amber", children: t.status }) }),
+              /* @__PURE__ */ jsx("td", { className: "text-slate-600", children: t.currentHospitalId ? hospitalName(t.currentHospitalId) : "-" }),
+              /* @__PURE__ */ jsx("td", { className: "text-slate-600", children: staffLabel(t) }),
+              /* @__PURE__ */ jsx("td", { children: t.nadraInstalled ? /* @__PURE__ */ jsx(Badge, { tone: "green", children: "Installed" }) : /* @__PURE__ */ jsx(Badge, { children: "Not installed" }) }),
+              /* @__PURE__ */ jsx("td", { className: "text-slate-600", children: t.batteryHealth ? `${t.batteryHealth}%` : "-" }),
+              /* @__PURE__ */ jsx("td", { className: "pr-4", children: /* @__PURE__ */ jsxs("div", { className: "flex justify-end gap-1", children: [
+                t.status === "Assigned" ? /* @__PURE__ */ jsxs(Btn, { className: "py-1 px-2 text-xs", onClick: () => setTakeoverHospitalTablet(t), children: [
+                  /* @__PURE__ */ jsx(ClipboardCheck, { size: 13 }),
+                  " Takeover"
+                ] }) : /* @__PURE__ */ jsxs(Btn, { className: "py-1 px-2 text-xs", onClick: () => setHandoverTablet(t), children: [
+                  /* @__PURE__ */ jsx(Send, { size: 13 }),
+                  " Handover"
+                ] }),
+                /* @__PURE__ */ jsx("button", { className: "rounded p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700", onClick: () => {
+                  setEditing(t);
+                  setShowForm(true);
+                }, children: /* @__PURE__ */ jsx(Pencil, { size: 14 }) }),
+                /* @__PURE__ */ jsx("button", { title: "Delete device", className: "rounded p-1.5 text-slate-400 hover:bg-red-100 hover:text-red-600", onClick: () => setConfirmDeleteId(t.id), children: /* @__PURE__ */ jsx(Trash2, { size: 14 }) })
+              ] }) })
+            ] }),
+            isOpen && /* @__PURE__ */ jsx("tr", { className: "bg-slate-50/70 border-t border-slate-100", children: /* @__PURE__ */ jsx("td", { colSpan: 9, className: "px-4 py-3", children: renderExpanded(t) }) })
+          ] }, t.id);
+        }) })
+      ] }) }),
+      /* @__PURE__ */ jsx("div", { className: "flex flex-col gap-3 md:hidden", children: filtered.map((t) => {
+        const isOpen = expanded === t.id;
+        return /* @__PURE__ */ jsxs("div", { className: cx("rounded-lg border p-3 transition-colors", flashId === t.id ? "border-emerald-300 bg-emerald-50" : "border-slate-200 bg-white"), children: [
+          /* @__PURE__ */ jsxs("div", { className: "flex items-start justify-between gap-2", children: [
+            /* @__PURE__ */ jsxs("div", { className: "min-w-0", children: [
+              /* @__PURE__ */ jsx("p", { className: "break-all font-mono text-base text-slate-800", children: /* @__PURE__ */ jsx(SerialText, { value: t.serialNumber, query: search }) }),
+              /* @__PURE__ */ jsx("p", { className: "text-xs text-slate-400", children: t.model }),
+              t.createdAt && /* @__PURE__ */ jsxs("p", { className: "text-[11px] text-slate-400", children: [
                 "Added ",
                 fmtDateTime(t.createdAt)
-              ] }),
-              ((t.tags || []).length > 0 || (t.comments || []).length > 0) && /* @__PURE__ */ jsxs("div", { className: "mt-1 flex flex-wrap items-center gap-1", children: [
-                (t.tags || []).slice(0, 3).map((tg) => /* @__PURE__ */ jsx("button", { type: "button", onClick: () => setTagFilter(tg), title: "Show all devices with this tag", className: "rounded-full bg-blue-50 px-1.5 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100", children: tg.startsWith("@") ? tg : `#${tg}` }, tg)),
-                (t.tags || []).length > 3 && /* @__PURE__ */ jsxs("span", { className: "text-[11px] font-normal text-slate-400", children: [
-                  "+",
-                  (t.tags || []).length - 3
-                ] }),
-                (t.comments || []).length > 0 && /* @__PURE__ */ jsxs("button", { type: "button", onClick: () => setExpanded(t.id), title: "Open comments", className: "inline-flex items-center gap-0.5 text-[11px] font-normal text-slate-500 hover:text-slate-800", children: [
-                  /* @__PURE__ */ jsx(MessageSquare, { size: 11 }),
-                  " ",
-                  (t.comments || []).length
-                ] })
               ] })
             ] }),
-            /* @__PURE__ */ jsx("td", { children: /* @__PURE__ */ jsx(Badge, { tone: t.status === "Assigned" ? "blue" : t.status === "In Stock" ? "green" : t.status === "Damaged" || t.status === "Lost" ? "red" : "amber", children: t.status }) }),
-            /* @__PURE__ */ jsx("td", { className: "text-slate-600", children: t.currentHospitalId ? hospitalName(t.currentHospitalId) : "-" }),
-            /* @__PURE__ */ jsx("td", { className: "text-slate-600", children: staffLabel(t) }),
-            /* @__PURE__ */ jsx("td", { children: t.nadraInstalled ? /* @__PURE__ */ jsx(Badge, { tone: "green", children: "Installed" }) : /* @__PURE__ */ jsx(Badge, { children: "Not installed" }) }),
-            /* @__PURE__ */ jsx("td", { className: "text-slate-600", children: t.batteryHealth ? `${t.batteryHealth}%` : "-" }),
-            /* @__PURE__ */ jsx("td", { className: "pr-4", children: /* @__PURE__ */ jsxs("div", { className: "flex justify-end gap-1", children: [
-              t.status === "Assigned" ? /* @__PURE__ */ jsxs(Btn, { className: "py-1 px-2 text-xs", onClick: () => setTakeoverHospitalTablet(t), children: [
-                /* @__PURE__ */ jsx(ClipboardCheck, { size: 13 }),
-                " Takeover"
-              ] }) : /* @__PURE__ */ jsxs(Btn, { className: "py-1 px-2 text-xs", onClick: () => setHandoverTablet(t), children: [
-                /* @__PURE__ */ jsx(Send, { size: 13 }),
-                " Handover"
-              ] }),
-              /* @__PURE__ */ jsx("button", { className: "rounded p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700", onClick: () => {
-                setEditing(t);
-                setShowForm(true);
-              }, children: /* @__PURE__ */ jsx(Pencil, { size: 14 }) }),
-              /* @__PURE__ */ jsx("button", { title: "Delete device", className: "rounded p-1.5 text-slate-400 hover:bg-red-100 hover:text-red-600", onClick: () => setConfirmDeleteId(t.id), children: /* @__PURE__ */ jsx(Trash2, { size: 14 }) })
-            ] }) })
-          ] }),
-          isOpen && /* @__PURE__ */ jsx("tr", { className: "bg-slate-50/70 border-t border-slate-100", children: /* @__PURE__ */ jsx("td", { colSpan: 9, className: "px-4 py-3", children: /* @__PURE__ */ jsxs("div", { className: "grid grid-cols-1 gap-5 lg:grid-cols-2", children: [
-            /* @__PURE__ */ jsx(
-              DeviceNotesPanel,
-              {
-                tablet: t,
-                tagSuggestions,
-                authorSuggestions,
-                author: commentAuthor,
-                setAuthor: setCommentAuthor,
-                onAddTag: addTagToDevice,
-                onRemoveTag: removeTagFromDevice,
-                onAddComment: addCommentToDevice,
-                onAskDeleteComment: (tabletId, commentId) => setConfirmDeleteComment({ tabletId, commentId }),
-                onTagClick: (tg) => setTagFilter(tg)
-              }
-            ),
-            /* @__PURE__ */ jsxs("div", { children: [
-              /* @__PURE__ */ jsx("p", { className: "mb-2 text-xs font-semibold uppercase text-slate-400", children: "Device details" }),
-              /* @__PURE__ */ jsxs("dl", { className: "mb-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs", children: [
-                /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: "Added to system" }),
-                /* @__PURE__ */ jsx("dd", { className: "text-slate-700", children: t.createdAt ? fmtDateTime(t.createdAt) : "Before time tracking started" }),
-                /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: "Last activity" }),
-                /* @__PURE__ */ jsx("dd", { className: "text-slate-700", children: t.history && t.history[0] ? t.history[0].ts ? fmtDateTime(t.history[0].ts) : fmtDate(t.history[0].date) : "-" }),
-                t.remarks && /* @__PURE__ */ jsxs(Fragment2, { children: [
-                  /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: "Remarks" }),
-                  /* @__PURE__ */ jsx("dd", { className: "text-slate-700", children: t.remarks })
-                ] })
-              ] }),
-              t.customFields && Object.keys(t.customFields).length > 0 && /* @__PURE__ */ jsxs("div", { className: "mb-3", children: [
-                /* @__PURE__ */ jsx("p", { className: "mb-1.5 text-xs font-semibold uppercase text-slate-400", children: "Additional imported fields" }),
-                /* @__PURE__ */ jsx("div", { className: "flex flex-wrap gap-1.5", children: Object.entries(t.customFields).map(([k, v]) => /* @__PURE__ */ jsxs(Badge, { tone: "slate", children: [
-                  k,
-                  ": ",
-                  v
-                ] }, k)) })
-              ] }),
-              /* @__PURE__ */ jsx("p", { className: "mb-2 text-xs font-semibold uppercase text-slate-400", children: "Custody history" }),
-              !t.history || t.history.length === 0 ? /* @__PURE__ */ jsx("p", { className: "text-xs text-slate-400", children: "No custody events recorded yet." }) : /* @__PURE__ */ jsx("ol", { className: "flex flex-col gap-2.5", children: t.history.map((h, i) => {
-                const meta = custodyMeta(h.type);
-                const Icon = meta.icon;
-                return /* @__PURE__ */ jsxs("li", { className: "flex gap-2.5 text-xs", children: [
-                  /* @__PURE__ */ jsx("span", { className: "mt-0.5 shrink-0", style: { color: meta.color }, children: /* @__PURE__ */ jsx(Icon, { size: 14 }) }),
-                  /* @__PURE__ */ jsxs("div", { children: [
-                    /* @__PURE__ */ jsxs("p", { children: [
-                      /* @__PURE__ */ jsx("span", { className: "font-medium text-slate-700", children: meta.label }),
-                      " ",
-                      /* @__PURE__ */ jsxs("span", { className: "text-slate-400", title: h.ts ? `Recorded ${fmtDateTime(h.ts)}` : void 0, children: [
-                        "- ",
-                        fmtDate(h.date),
-                        h.ts ? `, ${fmtTime(h.ts)}` : ""
-                      ] })
-                    ] }),
-                    /* @__PURE__ */ jsx("p", { className: "text-slate-500", children: h.detail })
-                  ] })
-                ] }, i);
-              }) })
+            /* @__PURE__ */ jsxs("div", { className: "flex shrink-0 flex-col items-end gap-1", children: [
+              /* @__PURE__ */ jsx(Badge, { tone: statusTone(t.status), children: t.status }),
+              isRecent(t.createdAt) && /* @__PURE__ */ jsx("span", { className: "rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-700", children: "New" })
             ] })
-          ] }) }) })
+          ] }),
+          /* @__PURE__ */ jsxs("dl", { className: "mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs", children: [
+            /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: "Location" }),
+            /* @__PURE__ */ jsx("dd", { className: "text-slate-700", children: t.currentHospitalId ? hospitalName(t.currentHospitalId) : "-" }),
+            /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: "Staff" }),
+            /* @__PURE__ */ jsx("dd", { className: "text-slate-700", children: staffLabel(t) }),
+            /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: "NADRA app" }),
+            /* @__PURE__ */ jsx("dd", { className: "text-slate-700", children: t.nadraInstalled ? "Installed" : "Not installed" }),
+            /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: "Battery" }),
+            /* @__PURE__ */ jsx("dd", { className: "text-slate-700", children: t.batteryHealth ? `${t.batteryHealth}%` : "-" })
+          ] }),
+          ((t.tags || []).length > 0 || (t.comments || []).length > 0) && /* @__PURE__ */ jsxs("div", { className: "mt-2 flex flex-wrap items-center gap-1", children: [
+            (t.tags || []).map((tg) => /* @__PURE__ */ jsx("button", { type: "button", onClick: () => setTagFilter(tg), className: "rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700", children: tg.startsWith("@") ? tg : `#${tg}` }, tg)),
+            (t.comments || []).length > 0 && /* @__PURE__ */ jsxs("span", { className: "inline-flex items-center gap-0.5 text-[11px] text-slate-500", children: [
+              /* @__PURE__ */ jsx(MessageSquare, { size: 11 }),
+              " ",
+              (t.comments || []).length
+            ] })
+          ] }),
+          /* @__PURE__ */ jsxs("div", { className: "mt-3 flex flex-wrap items-center gap-2", children: [
+            t.status === "In Stock" && /* @__PURE__ */ jsxs("label", { className: "flex items-center gap-1.5 rounded-md border border-slate-200 px-2 py-1.5 text-xs text-slate-600", children: [
+              /* @__PURE__ */ jsx("input", { type: "checkbox", className: "h-4 w-4", checked: selectedForHandover.has(t.id), onChange: () => toggleSelectForHandover(t.id) }),
+              " Select"
+            ] }),
+            t.status === "Assigned" ? /* @__PURE__ */ jsxs(Btn, { className: "py-2 px-3 text-xs", onClick: () => setTakeoverHospitalTablet(t), children: [
+              /* @__PURE__ */ jsx(ClipboardCheck, { size: 14 }),
+              " Takeover"
+            ] }) : /* @__PURE__ */ jsxs(Btn, { className: "py-2 px-3 text-xs", onClick: () => setHandoverTablet(t), children: [
+              /* @__PURE__ */ jsx(Send, { size: 14 }),
+              " Handover"
+            ] }),
+            /* @__PURE__ */ jsxs(Btn, { className: "py-2 px-3 text-xs", onClick: () => setExpanded(isOpen ? null : t.id), children: [
+              /* @__PURE__ */ jsx(MessageSquare, { size: 14 }),
+              " ",
+              isOpen ? "Hide" : "Details"
+            ] }),
+            /* @__PURE__ */ jsx("button", { className: "rounded p-2 text-slate-400 hover:bg-slate-200", "aria-label": "Edit", onClick: () => {
+              setEditing(t);
+              setShowForm(true);
+            }, children: /* @__PURE__ */ jsx(Pencil, { size: 16 }) }),
+            /* @__PURE__ */ jsx("button", { className: "rounded p-2 text-slate-400 hover:bg-red-100 hover:text-red-600", "aria-label": "Delete", onClick: () => setConfirmDeleteId(t.id), children: /* @__PURE__ */ jsx(Trash2, { size: 16 }) })
+          ] }),
+          isOpen && /* @__PURE__ */ jsx("div", { className: "mt-3 border-t border-slate-200 pt-3", children: renderExpanded(t) })
         ] }, t.id);
       }) })
-    ] }) }) : filteredLog.length === 0 ? /* @__PURE__ */ jsx(EmptyState, { icon: History, title: allLogEntries.length > 0 ? "No events match your search" : "No handover / takeover events yet", subtitle: allLogEntries.length > 0 ? "Try fewer words or clear the search." : "Events appear here as devices are taken over, handed over, or returned." }) : /* @__PURE__ */ jsx("div", { className: "overflow-x-auto rounded-lg border border-slate-200 bg-white", children: /* @__PURE__ */ jsxs("table", { className: "w-full min-w-[720px] text-sm", children: [
+    ] }) : filteredLog.length === 0 ? /* @__PURE__ */ jsx(EmptyState, { icon: History, title: allLogEntries.length > 0 ? "No events match your search" : "No handover / takeover events yet", subtitle: allLogEntries.length > 0 ? "Try fewer words or clear the search." : "Events appear here as devices are taken over, handed over, or returned." }) : /* @__PURE__ */ jsx("div", { className: "overflow-x-auto rounded-lg border border-slate-200 bg-white", children: /* @__PURE__ */ jsxs("table", { className: "w-full min-w-[720px] text-sm", children: [
       /* @__PURE__ */ jsx("thead", { className: "bg-slate-50 text-left text-xs uppercase text-slate-400", children: /* @__PURE__ */ jsxs("tr", { children: [
         /* @__PURE__ */ jsx("th", { className: "py-2.5 pl-4", children: "Date" }),
         /* @__PURE__ */ jsx("th", { children: "Device" }),
@@ -1959,7 +2453,7 @@ function TabletsTab({ data, update }) {
         ] }, i);
       }) })
     ] }) }),
-    showForm && /* @__PURE__ */ jsx(TabletFormModal, { tablet: editing, hospitals: data.hospitals, staff: data.staff, onSave: save, onClose: () => {
+    showForm && /* @__PURE__ */ jsx(TabletFormModal, { tablet: editing, tablets: data.tablets, hospitals: data.hospitals, staff: data.staff, onSave: save, onClose: () => {
       setShowForm(false);
       setEditing(null);
     } }),
@@ -2631,7 +3125,7 @@ function DeviceNotesPanel({ tablet, tagSuggestions, authorSuggestions, author, s
     ] }, c.id)) })
   ] });
 }
-function TabletFormModal({ tablet, hospitals, staff, onSave, onClose }) {
+function TabletFormModal({ tablet, tablets = [], hospitals, staff, onSave, onClose }) {
   const [form, setForm] = useState(tablet || {
     id: uid("tab"),
     serialNumber: "",
@@ -2649,7 +3143,7 @@ function TabletFormModal({ tablet, hospitals, staff, onSave, onClose }) {
   const isAssigned = form.status === "Assigned";
   return /* @__PURE__ */ jsxs(Modal, { title: tablet ? "Edit device" : "Add device manually", onClose, children: [
     /* @__PURE__ */ jsxs("div", { className: "grid grid-cols-1 sm:grid-cols-2 gap-3", children: [
-      /* @__PURE__ */ jsx(Field, { label: "Serial number", required: true, className: "col-span-2", children: /* @__PURE__ */ jsx(TextInput, { value: form.serialNumber, onChange: (e) => setForm((f) => ({ ...f, serialNumber: e.target.value })) }) }),
+      /* @__PURE__ */ jsx("div", { className: "col-span-2", children: /* @__PURE__ */ jsx(ImeiInput, { label: "IMEI / Serial number", value: form.serialNumber, onChange: (v) => setForm((f) => ({ ...f, serialNumber: v })), tablets, exceptId: form.id }) }),
       /* @__PURE__ */ jsx(Field, { label: "Model", children: /* @__PURE__ */ jsx(TextInput, { value: form.model, onChange: (e) => setForm((f) => ({ ...f, model: e.target.value })), placeholder: "e.g. Samsung Galaxy Tab A9" }) }),
       /* @__PURE__ */ jsx(Field, { label: "Status", children: /* @__PURE__ */ jsx(Select, { value: form.status, onChange: (e) => setForm((f) => ({ ...f, status: e.target.value, assignedStaffId: e.target.value === "Assigned" ? f.assignedStaffId : null })), children: TABLET_STATUSES.map((s) => /* @__PURE__ */ jsx("option", { value: s, children: s }, s)) }) }),
       /* @__PURE__ */ jsx(Field, { label: "Current location", children: /* @__PURE__ */ jsx(Select, { value: form.currentHospitalId, onChange: (e) => setForm((f) => ({ ...f, currentHospitalId: e.target.value, assignedStaffId: null })), children: hospitals.map((h) => /* @__PURE__ */ jsx("option", { value: h.id, children: h.name }, h.id)) }) }),
@@ -2657,8 +3151,7 @@ function TabletFormModal({ tablet, hospitals, staff, onSave, onClose }) {
         /* @__PURE__ */ jsx("option", { value: "", disabled: true, children: "Select staff member" }),
         eligibleStaff.map((s) => /* @__PURE__ */ jsxs("option", { value: s.id, children: [
           s.name,
-          " - ",
-          s.designation
+          s.designation ? ` - ${s.designation}` : ""
         ] }, s.id))
       ] }) }),
       /* @__PURE__ */ jsx(Field, { label: "Battery health (%)", children: /* @__PURE__ */ jsx(TextInput, { type: "number", min: 0, max: 100, value: form.batteryHealth, onChange: (e) => setForm((f) => ({ ...f, batteryHealth: Number(e.target.value) })) }) }),
@@ -2672,7 +3165,7 @@ function TabletFormModal({ tablet, hospitals, staff, onSave, onClose }) {
     /* @__PURE__ */ jsx("p", { className: "mt-3 text-xs text-slate-400", children: `This form edits the device's current details directly without logging a custody event. For a proper chain-of-custody record, use "Handover" / "Takeover" instead.` }),
     /* @__PURE__ */ jsxs("div", { className: "mt-3 flex justify-end gap-2", children: [
       /* @__PURE__ */ jsx(Btn, { onClick: onClose, children: "Cancel" }),
-      /* @__PURE__ */ jsx(Btn, { variant: "primary", disabled: !form.serialNumber.trim() || isAssigned && !form.assignedStaffId, onClick: () => onSave({ ...form, serialNumber: form.serialNumber.trim(), tags: parseTagsText(tagsText) }), children: "Save device" })
+      /* @__PURE__ */ jsx(Btn, { variant: "primary", disabled: !form.serialNumber.trim() || !!findTabletDup(tablets, form.serialNumber, form.id) || isAssigned && !form.assignedStaffId, onClick: () => onSave({ ...form, serialNumber: form.serialNumber.trim(), tags: parseTagsText(tagsText) }), children: "Save device" })
     ] })
   ] });
 }
@@ -2695,12 +3188,12 @@ function TakeoverSourceModal({ hospitals, sources, existingTablets, onSave, onCl
   return /* @__PURE__ */ jsxs(Modal, { title: "Takeover device from source", onClose, width: "max-w-xl", children: [
     /* @__PURE__ */ jsx("p", { className: "mb-3 text-xs text-slate-500", children: "Record a device received from an office (e.g. DHO office), inspect it, and bring it into warehouse stock." }),
     /* @__PURE__ */ jsxs("div", { className: "grid grid-cols-1 sm:grid-cols-2 gap-3", children: [
-      /* @__PURE__ */ jsxs(Field, { label: "Device serial number", required: true, className: "col-span-2", children: [
-        /* @__PURE__ */ jsx(TextInput, { value: serialNumber, onChange: (e) => setSerialNumber(e.target.value), placeholder: "Scan or type serial number" }),
+      /* @__PURE__ */ jsxs("div", { className: "col-span-2", children: [
+        /* @__PURE__ */ jsx(ImeiInput, { label: "Device IMEI / serial number", value: serialNumber, onChange: setSerialNumber, tablets: existingTablets, allowExisting: true }),
         matchedTablet && /* @__PURE__ */ jsxs("p", { className: "mt-1 text-xs text-blue-600", children: [
           'Matches existing device "',
           matchedTablet.model || matchedTablet.serialNumber,
-          '" - this will update it instead of creating a duplicate.'
+          '" - this updates it instead of creating a duplicate.'
         ] })
       ] }),
       !matchedTablet && /* @__PURE__ */ jsx(Field, { label: "Model", className: "col-span-2", children: /* @__PURE__ */ jsx(TextInput, { value: model, onChange: (e) => setModel(e.target.value), placeholder: "e.g. Samsung Galaxy Tab A9" }) }),
@@ -2773,8 +3266,7 @@ function HandoverModal({ tablet, hospitals, staff, onSave, onClose }) {
       /* @__PURE__ */ jsx(Field, { label: "Hospital", required: true, children: /* @__PURE__ */ jsx(Select, { value: hospitalId, onChange: (e) => setHospitalId(e.target.value), children: hospitals.map((h) => /* @__PURE__ */ jsx("option", { value: h.id, children: h.name }, h.id)) }) }),
       /* @__PURE__ */ jsx(Field, { label: "Staff member", required: true, children: eligibleStaff.length === 0 ? /* @__PURE__ */ jsx("p", { className: "text-xs text-amber-600", children: "No staff registered at this hospital yet. Add staff first." }) : /* @__PURE__ */ jsx(Select, { value: staffId, onChange: (e) => setStaffId(e.target.value), children: eligibleStaff.map((s) => /* @__PURE__ */ jsxs("option", { value: s.id, children: [
         s.name,
-        " - ",
-        s.designation
+        s.designation ? ` - ${s.designation}` : ""
       ] }, s.id)) }) }),
       /* @__PURE__ */ jsxs("div", { className: "grid grid-cols-1 sm:grid-cols-2 gap-3", children: [
         /* @__PURE__ */ jsx(Field, { label: "Handed over by", children: /* @__PURE__ */ jsx(TextInput, { value: handedOverBy, onChange: (e) => setHandedOverBy(e.target.value), placeholder: "Warehouse keeper name" }) }),
@@ -3023,12 +3515,12 @@ function planImeiChanges(tablets, selectedIds, mode, p) {
   const finalOf = new Map(rows.filter((r) => r.status === "change").map((r) => [r.id, r.next]));
   const counts = /* @__PURE__ */ new Map();
   tablets.forEach((t) => {
-    const k = (finalOf.has(t.id) ? finalOf.get(t.id) : t.serialNumber || "").trim().toLowerCase();
+    const k = normSerial(finalOf.has(t.id) ? finalOf.get(t.id) : t.serialNumber || "");
     if (k) counts.set(k, (counts.get(k) || 0) + 1);
   });
   rows.forEach((r) => {
     if (r.status !== "change") return;
-    if ((counts.get(r.next.toLowerCase()) || 0) > 1) {
+    if ((counts.get(normSerial(r.next)) || 0) > 1) {
       r.status = "error";
       r.note = "Duplicate - this IMEI already exists on another device";
     } else if (!/^\d{15}$/.test(r.next)) r.warn = true;
@@ -3192,7 +3684,14 @@ function HandoverLetterModal({ tablets, hospitals, staff, handoverOfficers = [],
   const updateKitRow = (idx, patch) => setKitRows((prev) => prev.map((r, i) => i === idx ? { ...r, ...patch } : r));
   const removeKitRow = (idx) => setKitRows((prev) => prev.filter((_, i) => i !== idx));
   const totalHandoverCount = rows.length + barcodeRows.filter((r) => r.serialNumber.trim()).length + kitRows.filter((r) => r.itemId && r.boxes > 0).length;
-  const canPreview = hospitalId && handingOverName.trim() && takenOverName.trim() && totalHandoverCount > 0;
+  const canPreviewBase = hospitalId && handingOverName.trim() && takenOverName.trim() && totalHandoverCount > 0;
+  const rollKeys = barcodeRows.map((r) => normSerial(r.serialNumber)).filter(Boolean);
+  const dupRoll = rollKeys.find((s, i) => rollKeys.indexOf(s) !== i);
+  const assignedRoll = barcodeRows.find((r) => normSerial(r.serialNumber) && barcodeRolls.some((b) => normSerial(b.serialNumber) === normSerial(r.serialNumber) && b.status === "Assigned"));
+  const kitKeys = kitRows.map((r) => r.itemId).filter(Boolean);
+  const dupKit = kitKeys.find((s, i) => kitKeys.indexOf(s) !== i);
+  const letterDupError = dupRoll ? `Barcode roll ${dupRoll} is entered more than once.` : assignedRoll ? `Barcode roll ${assignedRoll.serialNumber.trim()} is already handed over to a hospital.` : dupKit ? "The same RDT kit item is added twice - use one line and enter the total boxes." : "";
+  const canPreview = canPreviewBase && !letterDupError;
   const includedTypeLabels = [
     rows.length > 0 && "Android Tablet Device(s)",
     barcodeRows.filter((r) => r.serialNumber.trim()).length > 0 && "Barcode Roll(s)",
@@ -3269,8 +3768,7 @@ function HandoverLetterModal({ tablets, hospitals, staff, handoverOfficers = [],
           /* @__PURE__ */ jsx("option", { value: "", children: "Select hospital staff..." }),
           eligibleStaff.map((s) => /* @__PURE__ */ jsxs("option", { value: s.id, children: [
             s.name,
-            " - ",
-            s.designation
+            s.designation ? ` - ${s.designation}` : ""
           ] }, s.id)),
           /* @__PURE__ */ jsx("option", { value: "__manual__", children: "Enter manually..." })
         ] }) }),
@@ -3377,6 +3875,7 @@ function HandoverLetterModal({ tablets, hospitals, staff, handoverOfficers = [],
           }) })
         ] })
       ] }),
+      letterDupError && /* @__PURE__ */ jsx("p", { className: "rounded-md bg-red-50 px-3 py-2 text-xs font-medium text-red-700", children: letterDupError }),
       /* @__PURE__ */ jsxs("div", { className: "flex justify-end gap-2", children: [
         /* @__PURE__ */ jsx(Btn, { onClick: onClose, children: "Cancel" }),
         /* @__PURE__ */ jsxs(Btn, { variant: "primary", disabled: !canPreview, onClick: () => setStep("preview"), children: [
@@ -3730,8 +4229,7 @@ function ReplacementLetterModal({ tablets, hospitals, staff, handoverOfficers = 
           /* @__PURE__ */ jsx("option", { value: "", children: "Select hospital staff..." }),
           eligibleStaff.map((s) => /* @__PURE__ */ jsxs("option", { value: s.id, children: [
             s.name,
-            " - ",
-            s.designation
+            s.designation ? ` - ${s.designation}` : ""
           ] }, s.id)),
           /* @__PURE__ */ jsx("option", { value: "__manual__", children: "Enter manually..." })
         ] }) }),
@@ -3949,8 +4447,9 @@ function StaffTab({ data, update }) {
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
-  const hospitalName = (id) => data.hospitals.find((h) => h.id === id)?.name || "-";
-  const filtered = data.staff.filter((s) => !search || [s.name, s.employeeId, s.designation].join(" ").toLowerCase().includes(search.toLowerCase()));
+  const fields = data.staffFields || [];
+  const cols = fields.filter((f) => f.showInTable);
+  const filtered = data.staff.filter((s) => !search.trim() || matchesQuery(fields.map((f) => fieldDisplay(f, s, data)).join(" ").toLowerCase(), search));
   function save(s) {
     update((prev) => {
       const exists = prev.staff.some((x) => x.id === s.id);
@@ -3962,42 +4461,44 @@ function StaffTab({ data, update }) {
   function remove(id) {
     update((prev) => ({ ...prev, staff: prev.staff.filter((x) => x.id !== id) }));
   }
+  const actions = (s) => /* @__PURE__ */ jsxs("div", { className: "flex justify-end gap-1", children: [
+    /* @__PURE__ */ jsx("button", { title: "Edit", className: "rounded p-2 text-slate-400 hover:bg-slate-200 hover:text-slate-700", onClick: () => {
+      setEditing(s);
+      setShowForm(true);
+    }, children: /* @__PURE__ */ jsx(Pencil, { size: 15 }) }),
+    /* @__PURE__ */ jsx("button", { title: "Delete", className: "rounded p-2 text-slate-400 hover:bg-red-100 hover:text-red-600", onClick: () => setConfirmDeleteId(s.id), children: /* @__PURE__ */ jsx(Trash2, { size: 15 }) })
+  ] });
   return /* @__PURE__ */ jsxs("div", { children: [
-    /* @__PURE__ */ jsx(Toolbar, { title: "Hospital staff", subtitle: "Directory of staff eligible for tablet and asset assignment.", search, setSearch, children: /* @__PURE__ */ jsxs(Btn, { variant: "primary", onClick: () => {
+    /* @__PURE__ */ jsx(Toolbar, { title: "Hospital staff", subtitle: "Directory of staff eligible for tablet and asset assignment. Form fields are configurable in Admin Settings.", search, setSearch, children: /* @__PURE__ */ jsxs(Btn, { variant: "primary", onClick: () => {
       setEditing(null);
       setShowForm(true);
     }, children: [
       /* @__PURE__ */ jsx(Plus, { size: 15 }),
       " Add staff"
     ] }) }),
-    data.staff.length === 0 ? /* @__PURE__ */ jsx(EmptyState, { icon: Users, title: "No staff registered yet" }) : /* @__PURE__ */ jsx("div", { className: "overflow-x-auto rounded-lg border border-slate-200 bg-white", children: /* @__PURE__ */ jsxs("table", { className: "w-full min-w-[720px] text-sm", children: [
-      /* @__PURE__ */ jsx("thead", { className: "bg-slate-50 text-left text-xs uppercase text-slate-400", children: /* @__PURE__ */ jsxs("tr", { children: [
-        /* @__PURE__ */ jsx("th", { className: "py-2.5 pl-4", children: "Employee ID" }),
-        /* @__PURE__ */ jsx("th", { children: "Name" }),
-        /* @__PURE__ */ jsx("th", { children: "Designation" }),
-        /* @__PURE__ */ jsx("th", { children: "Department" }),
-        /* @__PURE__ */ jsx("th", { children: "Hospital" }),
-        /* @__PURE__ */ jsx("th", { className: "text-right pr-4", children: "Actions" })
+    data.staff.length === 0 ? /* @__PURE__ */ jsx(EmptyState, { icon: Users, title: "No staff registered yet" }) : filtered.length === 0 ? /* @__PURE__ */ jsx(EmptyState, { icon: Search, title: "No staff match your search" }) : /* @__PURE__ */ jsxs(Fragment2, { children: [
+      /* @__PURE__ */ jsx("div", { className: "hidden md:block overflow-x-auto rounded-lg border border-slate-200 bg-white", children: /* @__PURE__ */ jsxs("table", { className: "w-full text-sm", children: [
+        /* @__PURE__ */ jsx("thead", { className: "bg-slate-50 text-left text-xs uppercase text-slate-400", children: /* @__PURE__ */ jsxs("tr", { children: [
+          cols.map((f, i) => /* @__PURE__ */ jsx("th", { className: cx("py-2.5", i === 0 && "pl-4"), children: f.label }, f.id)),
+          /* @__PURE__ */ jsx("th", { className: "text-right pr-4", children: "Actions" })
+        ] }) }),
+        /* @__PURE__ */ jsx("tbody", { children: filtered.map((s) => /* @__PURE__ */ jsxs("tr", { className: "border-t border-slate-100 hover:bg-slate-50", children: [
+          cols.map((f, i) => /* @__PURE__ */ jsx("td", { className: cx("py-2.5", i === 0 ? "pl-4 font-medium text-slate-700" : "text-slate-600"), children: fieldDisplay(f, s, data) }, f.id)),
+          /* @__PURE__ */ jsx("td", { className: "pr-4", children: actions(s) })
+        ] }, s.id)) })
       ] }) }),
-      /* @__PURE__ */ jsx("tbody", { children: filtered.map((s) => /* @__PURE__ */ jsxs("tr", { className: "border-t border-slate-100 hover:bg-slate-50", children: [
-        /* @__PURE__ */ jsx("td", { className: "py-2.5 pl-4 text-slate-500", children: s.employeeId }),
-        /* @__PURE__ */ jsxs("td", { className: "font-medium text-slate-700", children: [
-          s.name,
-          /* @__PURE__ */ jsx("p", { className: "text-xs font-normal text-slate-400", children: s.cnic })
+      /* @__PURE__ */ jsx("div", { className: "flex flex-col gap-3 md:hidden", children: filtered.map((s) => /* @__PURE__ */ jsxs("div", { className: "rounded-lg border border-slate-200 bg-white p-3", children: [
+        /* @__PURE__ */ jsxs("div", { className: "flex items-start justify-between gap-2", children: [
+          /* @__PURE__ */ jsx("p", { className: "font-medium text-slate-800", children: cols[0] ? fieldDisplay(cols[0], s, data) : s.name }),
+          actions(s)
         ] }),
-        /* @__PURE__ */ jsx("td", { className: "text-slate-600", children: s.designation }),
-        /* @__PURE__ */ jsx("td", { className: "text-slate-600", children: s.department }),
-        /* @__PURE__ */ jsx("td", { className: "text-slate-600", children: hospitalName(s.hospitalId) }),
-        /* @__PURE__ */ jsx("td", { className: "pr-4", children: /* @__PURE__ */ jsxs("div", { className: "flex justify-end gap-1", children: [
-          /* @__PURE__ */ jsx("button", { title: "Edit", className: "rounded p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700", onClick: () => {
-            setEditing(s);
-            setShowForm(true);
-          }, children: /* @__PURE__ */ jsx(Pencil, { size: 14 }) }),
-          /* @__PURE__ */ jsx("button", { title: "Delete", className: "rounded p-1.5 text-slate-400 hover:bg-red-100 hover:text-red-600", onClick: () => setConfirmDeleteId(s.id), children: /* @__PURE__ */ jsx(Trash2, { size: 14 }) })
-        ] }) })
+        /* @__PURE__ */ jsx("dl", { className: "mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs", children: cols.slice(1).map((f) => /* @__PURE__ */ jsxs(Fragment, { children: [
+          /* @__PURE__ */ jsx("dt", { className: "text-slate-400", children: f.label }),
+          /* @__PURE__ */ jsx("dd", { className: "break-words text-slate-700", children: fieldDisplay(f, s, data) })
+        ] }, f.id)) })
       ] }, s.id)) })
-    ] }) }),
-    showForm && /* @__PURE__ */ jsx(StaffFormModal, { staff: editing, hospitals: data.hospitals, designations: data.designations, departments: data.departments, onSave: save, onClose: () => {
+    ] }),
+    showForm && /* @__PURE__ */ jsx(StaffFormModal, { staff: editing, data, onSave: save, onClose: () => {
       setShowForm(false);
       setEditing(null);
     } }),
@@ -4014,29 +4515,15 @@ function StaffTab({ data, update }) {
     )
   ] });
 }
-function StaffFormModal({ staff, hospitals, designations, departments, onSave, onClose }) {
-  const [form, setForm] = useState(staff || {
-    id: uid("staff"),
-    employeeId: "",
-    name: "",
-    cnic: "",
-    designation: designations[0] || "",
-    department: departments[0] || "",
-    hospitalId: hospitals[0]?.id || ""
-  });
-  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+function StaffFormModal({ staff, data, onSave, onClose }) {
+  const fields = data.staffFields || [];
+  const [form, setForm] = useState(() => initialRecord(fields, data, staff || { id: uid("staff") }));
+  const errors = dupErrors(fields, form, data.staff, "staff");
   return /* @__PURE__ */ jsxs(Modal, { title: staff ? "Edit staff member" : "Add staff member", onClose, children: [
-    /* @__PURE__ */ jsxs("div", { className: "grid grid-cols-1 sm:grid-cols-2 gap-3", children: [
-      /* @__PURE__ */ jsx(Field, { label: "Employee ID", required: true, children: /* @__PURE__ */ jsx(TextInput, { value: form.employeeId, onChange: set("employeeId") }) }),
-      /* @__PURE__ */ jsx(Field, { label: "Full name", required: true, children: /* @__PURE__ */ jsx(TextInput, { value: form.name, onChange: set("name") }) }),
-      /* @__PURE__ */ jsx(Field, { label: "CNIC", children: /* @__PURE__ */ jsx(TextInput, { value: form.cnic, onChange: set("cnic"), placeholder: "XXXXX-XXXXXXX-X" }) }),
-      /* @__PURE__ */ jsx(Field, { label: "Hospital", required: true, children: /* @__PURE__ */ jsx(Select, { value: form.hospitalId, onChange: set("hospitalId"), children: hospitals.map((h) => /* @__PURE__ */ jsx("option", { value: h.id, children: h.name }, h.id)) }) }),
-      /* @__PURE__ */ jsx(Field, { label: "Designation", required: true, children: /* @__PURE__ */ jsx(Select, { value: form.designation, onChange: set("designation"), children: designations.map((d) => /* @__PURE__ */ jsx("option", { value: d, children: d }, d)) }) }),
-      /* @__PURE__ */ jsx(Field, { label: "Department", required: true, children: /* @__PURE__ */ jsx(Select, { value: form.department, onChange: set("department"), children: departments.map((d) => /* @__PURE__ */ jsx("option", { value: d, children: d }, d)) }) })
-    ] }),
+    /* @__PURE__ */ jsx(DynamicFields, { fields, form, setForm, data, errors }),
     /* @__PURE__ */ jsxs("div", { className: "mt-5 flex justify-end gap-2", children: [
       /* @__PURE__ */ jsx(Btn, { onClick: onClose, children: "Cancel" }),
-      /* @__PURE__ */ jsx(Btn, { variant: "primary", disabled: !form.name || !form.employeeId, onClick: () => onSave(form), children: "Save staff member" })
+      /* @__PURE__ */ jsx(Btn, { variant: "primary", disabled: missingRequired(fields, form) || Object.keys(errors).length > 0, onClick: () => onSave(form), children: "Save staff member" })
     ] })
   ] });
 }
@@ -4047,6 +4534,9 @@ function SettingsTab({ data, update }) {
   const setDepartments = (departments) => update((prev) => ({ ...prev, departments }));
   const setSources = (sources) => update((prev) => ({ ...prev, sources }));
   const setHandoverOfficers = (handoverOfficers) => update((prev) => ({ ...prev, handoverOfficers }));
+  const setWarehouseTypes = (warehouseTypes) => update((prev) => ({ ...prev, warehouseTypes }));
+  const setStaffFields = (staffFields) => update((prev) => ({ ...prev, staffFields }));
+  const setHospitalFields = (hospitalFields) => update((prev) => ({ ...prev, hospitalFields }));
   return /* @__PURE__ */ jsxs("div", { children: [
     /* @__PURE__ */ jsx(Toolbar, { title: "Admin settings", subtitle: "Configure master data used across the system - no code changes required." }),
     /* @__PURE__ */ jsxs("div", { className: "grid grid-cols-1 gap-4 md:grid-cols-2", children: [
@@ -4135,12 +4625,44 @@ function SettingsTab({ data, update }) {
           onEdit: (id, d) => setHandoverOfficers(data.handoverOfficers.map((o) => o.id === id ? { ...o, ...d } : o)),
           onDelete: (id) => setHandoverOfficers(data.handoverOfficers.filter((o) => o.id !== id))
         }
+      ),
+      /* @__PURE__ */ jsx(
+        ConfigList,
+        {
+          label: "Hospital / warehouse types",
+          items: data.warehouseTypes || [],
+          onAdd: (v) => setWarehouseTypes([...data.warehouseTypes || [], v]),
+          onEdit: (id, v) => update((prev) => ({ ...prev, warehouseTypes: prev.warehouseTypes.map((x) => x === id ? v : x), hospitals: prev.hospitals.map((h) => h.type === id ? { ...h, type: v } : h) })),
+          onDelete: (id) => setWarehouseTypes((data.warehouseTypes || []).filter((x) => x !== id))
+        }
       )
     ] }),
-    /* @__PURE__ */ jsx("p", { className: "mt-4 text-xs text-slate-400", children: 'Warehouses and hospitals are configured from the "Hospitals & Warehouses" tab since they carry extra fields (type, location).' })
+    /* @__PURE__ */ jsxs("div", { className: "mt-4 flex flex-col gap-4", children: [
+      /* @__PURE__ */ jsx(
+        FieldBuilder,
+        {
+          title: "Staff form fields",
+          description: "Add, rename, reorder or remove the fields shown when adding staff (e.g. phone number). Name and Hospital are core fields.",
+          fields: data.staffFields || [],
+          onChange: setStaffFields,
+          sources: ["designations", "departments", "hospitals", "warehouseTypes", "custom"]
+        }
+      ),
+      /* @__PURE__ */ jsx(
+        FieldBuilder,
+        {
+          title: "Hospital / warehouse form fields",
+          description: "Choose which details are collected for each hospital or warehouse.",
+          fields: data.hospitalFields || [],
+          onChange: setHospitalFields,
+          sources: ["warehouseTypes", "designations", "departments", "custom"]
+        }
+      )
+    ] }),
+    /* @__PURE__ */ jsx("p", { className: "mt-4 text-xs text-slate-400", children: "Staff designations, departments and hospital types are lists above; the form field builders decide where they appear." })
   ] });
 }
 
-// ../../../mnt/user-data/outputs/netlify-deploy/src/entry.jsx
+// src/entry.jsx
 import { jsx as jsx2 } from "react/jsx-runtime";
 createRoot(document.getElementById("root")).render(/* @__PURE__ */ jsx2(App, {}));
